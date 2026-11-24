@@ -35,6 +35,7 @@ from .plots._facet_label_format import (
 # entry, never in *_FORWARDED_NAMES). Hook is called at the main return of
 # hist/profile/scatter; draw() forwards both explicitly to inner dispatch.
 from .plots._legend import _normalize_legend_spec, _apply_legend_mode
+from .plots import _text_fit as _tf   # PHASE_13_114_DF
 
 # =============================================================================
 # Phase 13.16.DF FIX1: Sentinel for "parameter was not passed by caller".
@@ -171,11 +172,11 @@ def _rendered_axis_labels(axes, axis):
         if not ax.get_visible():
             continue
         if axis == 'x':
-            text = ax.get_xlabel()
+            text = _full_text(ax.xaxis.label)
         else:
             text = getattr(ax, '_dfdraw_semantic_ylabel', None)
             if text is None:
-                text = ax.get_ylabel()
+                text = _full_text(ax.yaxis.label)
         if text and text not in labels:
             labels.append(text)
     return labels
@@ -1451,53 +1452,248 @@ _ND_FACET_PRESENTATION_KWARGS = frozenset({
 # kept, nothing abbreviated), then reduced in size down to a readable
 # minimum.  Explicit caller strings are never changed; for them the
 # positioner's existing diagnostic warns instead.
+# PHASE_13_114_DF: the limits are the style keys text_fit.* (plots/_text_fit.py);
+# these names keep the PHASE_13_108 defaults for readers of older code.
 _FIT_MIN_FONTSIZE = 7.0
 _WRAP_BREAK_CHARS = '/*+-, '
 
 
-def _wrap_text_line(line, parts):
-    """Split ``line`` into ``parts`` pieces after break characters, as close
-    as possible to equal lengths.  None if there are not enough breaks."""
-    n = len(line)
-    candidates = [i + 1 for i, c in enumerate(line[:-1]) if c in _WRAP_BREAK_CHARS]
-    cuts = []
-    for k in range(1, parts):
-        target = k * n / parts
-        later = [c for c in candidates if not cuts or c > cuts[-1]]
-        if not later:
-            return None
-        cuts.append(min(later, key=lambda c: abs(c - target)))
-    pieces = [line[a:b] for a, b in zip([0] + cuts, cuts + [n])]
-    if any(not p.strip() for p in pieces):
-        return None
-    return '\n'.join(p.rstrip() for p in pieces)
+def _wrap_text_line(line, parts, break_chars=None, min_fragment=None):
+    """Split ``line`` into ``parts`` pieces after break characters (style key
+    text_fit.break_chars), as close as possible to equal lengths; no new line
+    shorter than text_fit.min_fragment_chars; a break after a space keeps the
+    space (PHASE_13_114_DF).  None if there are not enough usable breaks."""
+    return _tf.wrap_text_line(line, parts, break_chars, min_fragment)
 
 
-def _fit_text_to_extent(text, renderer, limit_px, along):
+def _fit_text_to_extent(text, renderer, limit_px, along, **kwargs):
     """Make ``text`` no longer than ``limit_px`` along 'x' (width) or 'y'
-    (height): wrap first, then shrink.  Returns True if it was changed."""
-    def length():
-        box = text.get_window_extent(renderer)
-        return box.height if along == 'y' else box.width
-    if limit_px <= 0 or length() <= limit_px:
-        return False
-    original = text.get_text()
-    lines = original.split('\n')
-    if '$' not in original:          # never split mathtext
-        longest = max(range(len(lines)), key=lambda i: len(lines[i]))
-        for parts in (2, 3):
-            wrapped = _wrap_text_line(lines[longest], parts)
-            if wrapped is None:
-                break
-            text.set_text('\n'.join(lines[:longest] + [wrapped]
-                                     + lines[longest + 1:]))
-            if length() <= limit_px:
-                return True
-    size = text.get_fontsize()
-    while length() > limit_px and size > _FIT_MIN_FONTSIZE:
-        size = max(_FIT_MIN_FONTSIZE, size - 1.0)
-        text.set_fontsize(size)
-    return True
+    (height) with the steps of text_fit.strategy (default: wrap, then
+    shrink).  Returns True if it fits afterwards (PHASE_13_114_DF)."""
+    return _tf.fit_text_to_extent(text, renderer, limit_px, along, **kwargs)
+
+
+def _fit_whole_selection_title(fig, suptitle, kept_whole):
+    """PHASE_13_114_DF B114-06: when the selection subtitle was kept whole
+    (the start code cut it to '...'), wrap and shrink the automatic Figure
+    title to the Figure width at once.  Titles that were not cut are left to
+    the existing PHASE_13_108 fit, so they do not change."""
+    _mark_automatic(suptitle)
+    if kept_whole and suptitle is not None:
+        renderer = fig.canvas.get_renderer()
+        gap = 4.0 * fig.dpi / 72.0
+        _fit_text_to_extent(suptitle, renderer, fig.bbox.width - 2 * gap, 'x')
+
+
+class _MetadataLabel(str):
+    """An axis title that came from the data source (the AliasDataFrame axis
+    title), not from the caller.  It travels as an ordinary string; dfdraw may
+    fit its size and line breaks, never its wording (PHASE_13_114_DF)."""
+
+
+def _caller_label(value):
+    """True for an xlabel=/ylabel= string the caller passed (never fitted)."""
+    return value is not None and not isinstance(value, _MetadataLabel)
+
+
+def _full_text(text):
+    """The text before any fit (PHASE_13_114_DF B114-04)."""
+    full = getattr(text, '_dfdraw_full_text', None)
+    return full if full is not None else text.get_text()
+
+
+def _mark_automatic(*texts):
+    """Mark texts that dfdraw wrote itself; only these are fitted."""
+    for text in texts:
+        if text is not None:
+            text._dfdraw_auto_text = True
+
+
+def _panel_text_entries(panels):
+    """(axes, text, along, role) for every non-empty automatic panel text."""
+    out = []
+    n = len(panels)
+    for k, ax in enumerate(panels):
+        for text, along, role in ((ax.title, 'x', f'panel title {k + 1} of {n}'),
+                                  (ax.xaxis.label, 'x', f'x label of panel {k + 1}'),
+                                  (ax.yaxis.label, 'y', f'y label of panel {k + 1}')):
+            if text.get_text() and getattr(text, '_dfdraw_auto_text', False):
+                out.append((ax, text, along, role))
+    return out
+
+
+# The one layout pass makes the panels smaller: mostly lower (room for the
+# titles, the x labels and the Figure title), little narrower (the y labels
+# and tick labels are there before it).  So before it a y label is fitted to
+# this share of the panel height, a title or x label to the whole width;
+# after it a text may only shrink (B114-01).
+_PRE_LAYOUT_HEIGHT_SHARE = 0.85
+_PERPENDICULAR_SHARE = 0.25
+
+
+def _fit_panel_texts_before_layout(fig, panels, *, skip_x=False, skip_y=False,
+                                   width_share=1.0, max_y_across_px=None):
+    """PHASE_13_114_DF B114-01: before the one tight_layout, fit every
+    automatic panel text along its own direction (panel width for titles and
+    x labels, panel height for y labels), so the layout can make room.
+    ``max_y_across_px`` (a route without a layout pass): a wrapped y label may
+    be at most this wide, because nothing can widen the gutter between the
+    panels."""
+    policy = _tf.text_fit_policy()
+    if not policy['strategy'] or not panels:
+        return
+    renderer = fig.canvas.get_renderer()
+    for ax, text, along, _ in _panel_text_entries(panels):
+        if (skip_x and text is ax.xaxis.label) or (skip_y and text is ax.yaxis.label):
+            continue
+        frame = ax.get_window_extent(renderer)
+        limit = (_PRE_LAYOUT_HEIGHT_SHARE * frame.height if along == 'y'
+                 else width_share * frame.width)
+        # A wrap may not make a title taller, or a y label wider, than a
+        # quarter of its panel: the one layout pass could not make that room.
+        across = _PERPENDICULAR_SHARE * (frame.width if along == 'y' else frame.height)
+        if along == 'y' and max_y_across_px is not None:
+            across = min(across, max_y_across_px)
+        _fit_text_to_extent(text, renderer, limit, along, policy=policy,
+                            steps=('wrap', 'shrink'), max_perp_px=across)
+
+
+def _fit_row_headings_before_layout(fig, texts, *, shared_ylabel_text=None,
+                                    default_left=0.10, fontsize=10.0,
+                                    max_share=0.35):
+    """PHASE_13_114_DF: fit the 2-D row headings (and measure the shared Y
+    title that goes left of them) before the one layout pass, and return
+    ([(fitted text, size)], left edge of the layout rectangle).  The left
+    edge grows from ``default_left`` only as far as the headings need, at
+    most ``max_share`` of the Figure width."""
+    policy = _tf.text_fit_policy()
+    renderer = fig.canvas.get_renderer()
+    width = fig.bbox.width
+    gap = 4.0 * fig.dpi / 72.0
+    fitted, widest = [], 0.0
+    for text in texts:
+        probe = fig.text(0, 0, text, fontsize=fontsize, ha='right', va='center')
+        _fit_text_to_extent(probe, renderer, 0.25 * width, 'x', policy=policy)
+        fitted.append((probe.get_text(), probe.get_fontsize()))
+        widest = max(widest, probe.get_window_extent(renderer).width)
+        probe.remove()
+    label_width = 0.0
+    if shared_ylabel_text:
+        probe = fig.supylabel(shared_ylabel_text, x=0.007)
+        _fit_text_to_extent(probe, renderer, 0.80 * fig.bbox.height, 'y', policy=policy)
+        label_width = probe.get_window_extent(renderer).width
+        probe.remove()
+        fig._supylabel = None
+    need = (widest + label_width + 4.0 * gap) / width
+    return fitted, min(max(default_left, need), max_share)
+
+
+def _text_fit_problems(fig, panels, renderer):
+    """Every panel text longer than its panel, every text off the Figure, two
+    texts overlapping, a y label reaching another panel.  Legends and tick
+    labels are not checked.  Returns [(text, description, other text or
+    None)]."""
+    width, height = fig.bbox.width, fig.bbox.height
+    items = []
+    for k, ax in enumerate(panels):
+        frame = ax.get_window_extent(renderer)
+        for text, limit, along, role in (
+                (ax.title, frame.width, 'x', f'panel title {k + 1}'),
+                (ax.yaxis.label, frame.height, 'y', f'y label of panel {k + 1}'),
+                (ax.xaxis.label, frame.width, 'x', f'x label of panel {k + 1}')):
+            if text.get_text():
+                box = text.get_window_extent(renderer)
+                size = box.height if along == 'y' else box.width
+                items.append((text, role, box, size > limit + 1.0, ax))
+    for text in fig.texts:
+        if text.get_visible() and text.get_text():
+            items.append((text, 'Figure text', text.get_window_extent(renderer), False, None))
+    found = []
+    for text, role, box, too_long, _ in items:
+        if too_long:
+            found.append((text, f'{role} is longer than its panel', None))
+        if box.x0 < -1 or box.x1 > width + 1 or box.y0 < -1 or box.y1 > height + 1:
+            found.append((text, f'{role} is off the Figure', None))
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = items[i][2], items[j][2]
+            if (min(a.x1, b.x1) - max(a.x0, b.x0) > 1.0
+                    and min(a.y1, b.y1) - max(a.y0, b.y0) > 1.0):
+                found.append((items[i][0], f'{items[i][1]} overlaps {items[j][1]}',
+                              items[j][0]))
+                found.append((items[j][0], f'{items[j][1]} overlaps {items[i][1]}',
+                              items[i][0]))
+    for text, role, box, _, ax in items:
+        if ax is not None and text is ax.yaxis.label:
+            for other in panels:
+                if other is not ax and box.overlaps(other.get_window_extent(renderer)):
+                    found.append((text, f'{role} reaches another panel', None))
+    return found
+
+
+def _finish_facet_text_fit(fig, panels, *, drawn=False):
+    """PHASE_13_114_DF: after the one layout pass and the positioner, measure
+    every text in both directions.  A text that still collides is only
+    shrunk (if 'shrink' is in text_fit.strategy) and then shortened (if
+    'shorten' is its last step); never wrapped again, never a second layout
+    pass.  One warning per Figure lists every text that still does not fit
+    (B114-02, B114-05); it runs for every faceted Figure.  ``drawn=True``:
+    the positioner has just drawn the Figure (it only moved Figure texts
+    since), so no second render is needed."""
+    import warnings
+    policy = _tf.text_fit_policy()
+    if not drawn:
+        fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    automatic = [(t, along) for _, t, along, _ in _panel_text_entries(panels)]
+    automatic += [(t, 'x') for t in fig.texts
+                  if t.get_text() and getattr(t, '_dfdraw_auto_text', False)]
+    later = [s for s in policy['strategy'] if s in ('shrink', 'shorten')]
+    if later:
+        panel_texts = {id(t) for _, t, _, _ in _panel_text_entries(panels)}
+        for text, along in automatic:
+            def fits(text=text):
+                # A panel text must fit its own space: its panel, the
+                # Figure, no other panel, no other kind of text.  Two panel
+                # texts that each fit their own panel cannot overlap, so
+                # their mutual overlaps are left to the final check.
+                own = id(text) in panel_texts
+                return not any(t is text and not (own and other is not None
+                                                  and id(other) in panel_texts)
+                               for t, _, other in
+                               _text_fit_problems(fig, panels, renderer))
+            if fits():
+                continue
+            role_texts = [t for t, _ in automatic if t is not text]
+
+            def distinct(candidate, others=role_texts):
+                return all(candidate != t.get_text() for t in others)
+            before = (text.get_text(), text.get_fontsize())
+            if (not _fit_text_to_extent(text, renderer, 0.0, along, policy=policy,
+                                        steps=tuple(later), fits=fits,
+                                        allow_shorten=distinct)
+                    and id(text) not in panel_texts):
+                # A Figure-level text that still collides is placed wrong
+                # (for example below the Figure by tight margins); a smaller
+                # font does not help it, so it keeps its text and size.  A
+                # panel text keeps the smaller size: it overlaps less.
+                text.set_text(before[0])
+                text.set_fontsize(before[1])
+    problems = _text_fit_problems(fig, panels, renderer)
+    if problems:
+        lines, seen = [], set()
+        for text, description, _ in problems:
+            if description in seen:
+                continue
+            seen.add(description)
+            lines.append(f'  - {description}: {_full_text(text)!r}' if text is not None
+                         else f'  - {description}')
+        warnings.warn(
+            'PHASE_13_114: some texts of this faceted Figure do not fit their space '
+            f'(text_fit.strategy={policy["strategy"]}):\n' + '\n'.join(lines)
+            + '\nRemedy: a larger figsize, shorter names (an alias), or add '
+              "'shorten' as the last step of the style key text_fit.strategy.",
+            UserWarning, stacklevel=3)
 
 
 def _non_grid_axes(fig, axes_grid):
@@ -5967,15 +6163,22 @@ class DFDraw:
                         parts=parts,
                     )
                     _title_fontsize = get_style_value("axes.titlesize", 14)
+                    _sub_whole = td.get('sub')
                     td = fit_auto_title_to_figure(
                         fig, td, sub_fontsize=_title_fontsize
                     )
+                    # PHASE_13_114_DF B114-06: no '...' unless the style asks.
+                    _kept_whole = ('shorten' not in _tf.text_fit_policy()['strategy']
+                                   and td.get('sub') != _sub_whole)
+                    if _kept_whole:
+                        td['sub'] = _sub_whole
                     _main = td.get('main', '')
                     _sub = td.get('sub')
                     fig.suptitle(
                         f"{_main}\n{_sub}" if _sub else _main,
                         fontsize=_title_fontsize,
                     )
+                    _fit_whole_selection_title(fig, fig._suptitle, _kept_whole)
                     plt.subplots_adjust(top=_suptitle_top_for_title(_get_suptitle(fig) or None))
             except Exception:
                 _y_str = (y_list if isinstance(y_list, str)
@@ -5987,6 +6190,29 @@ class DFDraw:
                 plt.subplots_adjust(top=_suptitle_top_for_title(_get_suptitle(fig) or None))
 
         # --- 8. Stats dict ----------------------------------------------------
+        # PHASE_13_114_DF: this route has no layout pass (fixed GridSpec);
+        # its automatic panel texts are fitted and checked like the others.
+        _panels_114 = [a for a in list(ax_tops) + list(ax_diffs)
+                       if a is not None and a.get_visible()]
+        for _a114 in _panels_114:
+            _mark_automatic(_a114.title)
+            if not _caller_label(xlabel):
+                _mark_automatic(_a114.xaxis.label)
+            if not _caller_label(ylabel) or _a114 is not ax_tops[0]:
+                _mark_automatic(_a114.yaxis.label)
+        # A wrapped y label may use at most half of the narrowest gap
+        # between two panel columns (the tick labels need the rest; the
+        # final check still rejects a label that reaches the next panel).
+        _r114 = fig.canvas.get_renderer()
+        _cols_114 = sorted({(round(a.get_window_extent(_r114).x0, 1),
+                             round(a.get_window_extent(_r114).x1, 1))
+                            for a in _panels_114})
+        _gaps_114 = [b[0] - a[1] for a, b in zip(_cols_114, _cols_114[1:])] or [
+            _cols_114[0][0]]
+        _fit_panel_texts_before_layout(fig, _panels_114,
+                                       max_y_across_px=max(min(_gaps_114), 0.0) / 2.0)
+        _finish_facet_text_fit(fig, _panels_114)
+
         stats_dict: Dict[str, Any] = {
             'normalize_mode': normalize if isinstance(normalize, str) else 'callable',
             'normalize_layout': normalize_layout,
@@ -7341,6 +7567,13 @@ class DFDraw:
                 ax_i.set_title('')
             else:
                 ax_i.set_title(f"{_facet_display_name}={group_value}")
+            # PHASE_13_114_DF: texts dfdraw wrote itself may be fitted; a
+            # caller's xlabel=/ylabel= string never is.
+            _mark_automatic(ax_i.title)
+            if not _caller_label(plot_kwargs.get('xlabel')):
+                _mark_automatic(ax_i.xaxis.label)
+            if not _caller_label(plot_kwargs.get('ylabel')):
+                _mark_automatic(ax_i.yaxis.label)
             all_stats[str(group_value)] = stats
 
         if global_1d_groups is not None:
@@ -7396,9 +7629,17 @@ class DFDraw:
                                    else None),
                     )
                     _title_fontsize = get_style_value("axes.titlesize", 14)
+                    _sub_whole = td.get('sub')
                     td = fit_auto_title_to_figure(
                         fig, td, sub_fontsize=_title_fontsize
                     )
+                    # PHASE_13_114_DF B114-06: the selection keeps its whole
+                    # text unless the style asks for shortening; the Figure
+                    # title fit wraps and shrinks it instead.
+                    _kept_whole = ('shorten' not in _tf.text_fit_policy()['strategy']
+                                   and td.get('sub') != _sub_whole)
+                    if _kept_whole:
+                        td['sub'] = _sub_whole
                     _main = td.get('main', '')
                     if _one_dim_options.get('facet_labels') == 'outer':
                         _main = f"{_main}  [faceted by {_facet_display_name}]"
@@ -7407,6 +7648,7 @@ class DFDraw:
                         f"{_main}\n{_sub}" if _sub else _main,
                         fontsize=_title_fontsize,
                     )
+                    _fit_whole_selection_title(fig, fig._suptitle, _kept_whole)
                     plt.subplots_adjust(top=_suptitle_top_for_title(_get_suptitle(fig) or None))
             except Exception:
                 # Failsafe: minimal title — prevents auto_title import/build
@@ -7445,6 +7687,29 @@ class DFDraw:
                         global_groups=global_1d_groups)):
                 _facet_legend_spec = _normalize_legend_spec('shared')
 
+        # PHASE_13_114_DF B1: an explicit shared_xlabel/shared_ylabel=True
+        # over panels with different labels showed the first panel's label
+        # for all of them.  Each panel keeps its own label instead.
+        _cells_114 = [ax for ax in axes_flat[:n_groups] if ax.get_visible()]
+        for _key, _axis in (('shared_xlabel', 'x'), ('shared_ylabel', 'y')):
+            _labels_114 = _rendered_axis_labels(_cells_114, _axis)
+            if _one_dim_options.get(_key) is True and len(_labels_114) > 1:
+                _one_dim_options[_key] = False
+                import warnings as _warnings
+                _warnings.warn(
+                    f"PHASE_13_114 (B1): {_key}=True, but the panels have "
+                    f"{len(_labels_114)} different {_axis} labels; each panel "
+                    "keeps its own label.  Give a string to use one common "
+                    f"title, e.g. {_key}='...'.", UserWarning, stacklevel=3)
+        # PHASE_13_114_DF B114-01: fit the panel texts before the one layout
+        # pass, along their own direction; labels that move to one Figure
+        # title are not fitted here.
+        _fit_panel_texts_before_layout(
+            fig, _cells_114,
+            skip_x=bool(_one_dim_options.get('shared_xlabel')),
+            skip_y=bool(_one_dim_options.get('shared_ylabel')))
+
+        _positioned_114 = False
         # PHASE_13_99: keep one Figure layout owner, then position semantic
         # decorations once using actual rendered glyph bounds.
         _one_dim_active = bool(_one_dim_options) or (
@@ -7485,23 +7750,31 @@ class DFDraw:
             shared_x_artist = None
             shared_y_artist = None
             panel_headings = []
+            # PHASE_13_114_DF F-9: a title made from the caller's own
+            # xlabel=/ylabel= string is the caller's, never fitted.
+            _auto_x = not isinstance(shared_x, str) and not _caller_label(plot_kwargs.get('xlabel'))
+            _auto_y = not isinstance(shared_y, str) and not _caller_label(plot_kwargs.get('ylabel'))
             if shared_x:
                 xlabel = (shared_x if isinstance(shared_x, str) else
-                          next((ax.get_xlabel() for ax in axes_flat[:n_groups]
+                          next((_full_text(ax.xaxis.label) for ax in axes_flat[:n_groups]
                                 if ax.get_xlabel()), str(x_expr or '')))
                 for ax in axes_flat[:n_groups]:
                     ax.set_xlabel('')
                 shared_x_artist = fig.supxlabel(xlabel)
+                if _auto_x:
+                    _mark_automatic(shared_x_artist)
             if shared_y:
                 # PHASE_13_108 (review R4): like X, the shared Y title is the
                 # label the cells rendered, so AliasDataFrame titles survive.
                 ylabel = (shared_y if isinstance(shared_y, str) else
-                          next((ax.get_ylabel() for ax in axes_flat[:n_groups]
+                          next((_full_text(ax.yaxis.label) for ax in axes_flat[:n_groups]
                                 if ax.get_ylabel()), None)
                           or plot_kwargs.get('ylabel') or str(y_expr or ''))
                 for ax in axes_flat[:n_groups]:
                     ax.set_ylabel('')
                 shared_y_artist = fig.supylabel(ylabel, x=.007)
+                if _auto_y:
+                    _mark_automatic(shared_y_artist)
             if _one_dim_options.get('facet_labels') == 'outer':
                 for i, value in enumerate(groups):
                     ax = axes_flat[i]
@@ -7509,6 +7782,11 @@ class DFDraw:
                     heading = fig.text((pos.x0+pos.x1)/2, pos.y1+.01,
                                        str(value), ha='center', va='bottom',
                                        fontsize=10)
+                    # PHASE_13_114_DF: an outer heading is fitted like a title.
+                    _mark_automatic(heading)
+                    _r114 = fig.canvas.get_renderer()
+                    _fit_text_to_extent(heading, _r114,
+                                        ax.get_window_extent(_r114).width, 'x')
                     panel_headings.append((heading, ax))
             # User-requested old lower-center location is an explicit escape
             # hatch; do not move its legend above the grid.
@@ -7523,6 +7801,7 @@ class DFDraw:
                     panel_headings=panel_headings, suptitle=fig._suptitle)
             if (panel_headings or shared_x_artist is not None or
                     shared_y_artist is not None or positioned_legend is not None):
+                _positioned_114 = True
                 _position_nd_figure_decorations(
                     fig, axes, panel_headings=panel_headings,
                     shared_xlabel=shared_x_artist,
@@ -7531,12 +7810,11 @@ class DFDraw:
                     preserve_legend_placement=bool(
                         _facet_legend_spec and
                         _facet_legend_spec.get('bbox_to_anchor') is not None),
-                    # PHASE_13_108: only texts dfdraw wrote itself are fitted.
+                    # PHASE_13_108: only texts dfdraw wrote itself are fitted
+                    # (PHASE_13_114_DF F-9: not a caller's xlabel=/ylabel=).
                     fit_automatic=(
-                        ([(shared_x_artist, 'x')]
-                         if not isinstance(shared_x, str) else [])
-                        + ([(shared_y_artist, 'y')]
-                           if not isinstance(shared_y, str) else [])
+                        ([(shared_x_artist, 'x')] if _auto_x else [])
+                        + ([(shared_y_artist, 'y')] if _auto_y else [])
                         + ([(fig._suptitle, 'title')] if not title else [])))
         else:
             plt.tight_layout()
@@ -7544,6 +7822,12 @@ class DFDraw:
                 fig.subplots_adjust(top=0.74 if (title or _auto_title_val) else 0.84)
             elif title:
                 plt.subplots_adjust(top=_suptitle_top_for_title(_get_suptitle(fig) or None))
+
+        # PHASE_13_114_DF B114-02: the final fit check and its warning run
+        # for every faceted Figure, also when the positioner did not run.
+        _finish_facet_text_fit(fig, [ax for ax in axes_flat[:n_groups]
+                                     if ax.get_visible()],
+                               drawn=_positioned_114)
 
         # ---- Combined stats ------------------------------------------------
         # BUG-B: a vector-aware faceted render produces list[stats] in each
@@ -7954,12 +8238,19 @@ class DFDraw:
                 if facet_labels != 'outer':
                     if i == 0:
                         ax_ij.set_title(f"{col_col}={col_display_values[j]}", fontsize=10)
+                        _mark_automatic(ax_ij.title)        # PHASE_13_114_DF
                     if j == 0:
                         cur_ylabel = ax_ij.get_ylabel()
                         # PHASE_13_108 v0.2: keep the original label whole
                         # for the shared Figure title.
                         ax_ij._dfdraw_semantic_ylabel = cur_ylabel
                         ax_ij.set_ylabel(f"{row_col}={row_display_values[i]}\n{cur_ylabel}".rstrip())
+                # PHASE_13_114_DF: dfdraw's own axis labels may be fitted;
+                # a caller's xlabel=/ylabel= string never is.
+                if not _caller_label(plot_kwargs.get('xlabel')):
+                    _mark_automatic(ax_ij.xaxis.label)
+                if not _caller_label(plot_kwargs.get('ylabel')):
+                    _mark_automatic(ax_ij.yaxis.label)
         
         if title:
             fig.suptitle(title, fontsize=12)
@@ -7995,12 +8286,20 @@ class DFDraw:
             _td['main'] = (
                 f"{_auto_expr}  [faceted by {facet_list[0]} × {facet_list[1]}]"
             )
+            _sub_whole = _td.get('sub')
             _td = fit_auto_title_to_figure(fig, _td, sub_fontsize=11)
+            # PHASE_13_114_DF B114-06: the selection keeps its whole text
+            # unless the style asks for shortening.
+            _kept_whole = ('shorten' not in _tf.text_fit_policy()['strategy']
+                           and _td.get('sub') != _sub_whole)
+            if _kept_whole:
+                _td['sub'] = _sub_whole
             _main = _td.get('main', '')
             _sub = _td.get('sub')
             fig.suptitle(
                 f"{_main}\n{_sub}" if _sub else _main,
                 fontsize=11)
+            _fit_whole_selection_title(fig, fig._suptitle, _kept_whole)
         # PHASE_13_108_DF: default presentation (D108-A/B), as for 1-D facets.
         # The legacy left-edge Y label carries a 'row=value' first line; the
         # cell keeps its original label (``_dfdraw_semantic_ylabel``) and the
@@ -8023,13 +8322,51 @@ class DFDraw:
                         fig, _visible_cells, group_by=group_by,
                         plot_kwargs=plot_kwargs, global_groups=nd94_groups)):
                 _facet_legend_spec = _normalize_legend_spec('shared')
+        # PHASE_13_114_DF B1: an explicit shared_xlabel/shared_ylabel=True
+        # over cells with different labels keeps the per-cell labels.
+        for _key, _axis, _value in (('shared_xlabel', 'x', shared_xlabel),
+                                    ('shared_ylabel', 'y', shared_ylabel)):
+            _labels_114 = _rendered_axis_labels(_visible_cells, _axis)
+            if _value is True and len(_labels_114) > 1:
+                import warnings as _warnings
+                _warnings.warn(
+                    f"PHASE_13_114 (B1): {_key}=True, but the panels have "
+                    f"{len(_labels_114)} different {_axis} labels; each panel "
+                    "keeps its own label.  Give a string to use one common "
+                    f"title, e.g. {_key}='...'.", UserWarning, stacklevel=3)
+                if _axis == 'x':
+                    shared_xlabel = False
+                else:
+                    shared_ylabel = False
+        # PHASE_13_114_DF: the row headings (and the shared Y title left of
+        # them) get the room they need on the left, by the automatic layout
+        # only; explicit figure_margins stay the caller's.
+        _row_heading_texts = None
+        _layout_left = 0.10
+        if facet_labels == 'outer' or shared_ylabel:
+            _row_heading_texts, _layout_left = _fit_row_headings_before_layout(
+                fig, [row_display_values[i] if facet_labels == 'outer'
+                      else f'{row_col}={row_display_values[i]}'
+                      for i in range(len(row_values))],
+                shared_ylabel_text=(
+                    None if not shared_ylabel else
+                    shared_ylabel if isinstance(shared_ylabel, str) else
+                    (_rendered_axis_labels(axes.flat, 'y') or [None])[0]
+                    or plot_kwargs.get('ylabel') or str(y_expr or '')),
+                default_left=0.10)
+        # PHASE_13_114_DF B114-01: fit the panel texts before the one layout
+        # pass, to the width the layout will leave them; labels that move to
+        # one Figure title are not fitted here.
+        _fit_panel_texts_before_layout(
+            fig, _visible_cells, skip_x=bool(shared_xlabel), skip_y=bool(shared_ylabel),
+            width_share=(0.98 - _layout_left) / 0.98)
         # PHASE_13_93 Stage A: a single Figure-level layout calculation,
         # followed by explicit user overrides. Additional text is positioned
         # from final Axes bounding boxes; it must not trigger another pass.
         if (facet_labels == 'outer' or shared_xlabel or shared_ylabel
                 or nd94_groups is not None
                 or (color_plan is not None and color_plan['mode'] == 'legend')):
-            fig.tight_layout(rect=(0.10, 0.07, 0.98, 0.91))
+            fig.tight_layout(rect=(_layout_left, 0.07, 0.98, 0.91))
         else:
             fig.tight_layout()
         if figure_margins is not None or subplot_spacing is not None:
@@ -8052,6 +8389,11 @@ class DFDraw:
                 column_headings.append(fig.text(
                     (pos.x0 + pos.x1) / 2, pos.y1 + 0.012,
                     col_display_values[j], ha='center', va='bottom', fontsize=10))
+                # PHASE_13_114_DF: an outer column heading is fitted like a title.
+                _mark_automatic(column_headings[-1])
+                _r114 = fig.canvas.get_renderer()
+                _fit_text_to_extent(column_headings[-1], _r114,
+                                    axes[0, j].get_window_extent(_r114).width, 'x')
         if facet_labels == 'outer' or shared_ylabel:
             # Moving semantic ylabels to Figure level must not silently erase
             # the row facet identity from left-edge panels. In explicit outer
@@ -8064,14 +8406,28 @@ class DFDraw:
                 row_headings.append(fig.text(
                     pos.x0 - 0.04, (pos.y0 + pos.y1) / 2,
                     text, ha='right', va='center', fontsize=10))
+                # PHASE_13_114_DF: the text and size fitted before the layout.
+                _mark_automatic(row_headings[-1])
+                if _row_heading_texts is not None:
+                    _fitted_text, _fitted_size = _row_heading_texts[i]
+                    if _fitted_text != text:
+                        row_headings[-1]._dfdraw_full_text = text
+                    row_headings[-1].set_text(_fitted_text)
+                    row_headings[-1].set_fontsize(_fitted_size)
 
+        # PHASE_13_114_DF F-9: a title made from the caller's own
+        # xlabel=/ylabel= string is the caller's, never fitted.
+        _auto_x = not isinstance(shared_xlabel, str) and not _caller_label(plot_kwargs.get('xlabel'))
+        _auto_y = not isinstance(shared_ylabel, str) and not _caller_label(plot_kwargs.get('ylabel'))
         if shared_xlabel:
             label = (shared_xlabel if isinstance(shared_xlabel, str)
-                     else next((ax.get_xlabel() for ax in axes.flat
+                     else next((_full_text(ax.xaxis.label) for ax in axes.flat
                                 if ax.get_xlabel()), str(x_expr or '')))
             for ax in axes.flat:
                 ax.set_xlabel('')
             shared_xlabel_artist = fig.supxlabel(label)
+            if _auto_x:
+                _mark_automatic(shared_xlabel_artist)
         if shared_ylabel:
             # The legacy left-edge cell ylabel embeds 'row_dim=value\n'.
             # Semantic Figure labels must never inherit that facet heading.
@@ -8085,6 +8441,8 @@ class DFDraw:
             for ax in axes.flat:
                 ax.set_ylabel('')
             shared_ylabel_artist = fig.supylabel(label, x=0.007)
+            if _auto_y:
+                _mark_automatic(shared_ylabel_artist)
 
         # ====================================================================
         # Phase 13.43.DF v1.2 §4.2.0 — Faceted fit aggregation (Option A).
@@ -8278,8 +8636,10 @@ class DFDraw:
                 margin_override=figure_margins,
                 column_headings=column_headings, row_headings=row_headings,
                 suptitle=fig._suptitle)
+        _positioned_114 = False
         if (row_headings or column_headings or shared_xlabel_artist is not None
                 or shared_ylabel_artist is not None or legend_artist is not None):
+            _positioned_114 = True
             _position_nd_figure_decorations(
                 fig, axes, row_headings=row_headings,
                 column_headings=column_headings,
@@ -8292,13 +8652,15 @@ class DFDraw:
                     _facet_legend_spec.get('mode') == 'shared' and
                     (_facet_legend_spec.get('loc') is not None or
                      _facet_legend_spec.get('bbox_to_anchor') is not None)),
-                # PHASE_13_108: only texts dfdraw wrote itself are fitted.
+                # PHASE_13_108: only texts dfdraw wrote itself are fitted
+                # (PHASE_13_114_DF F-9: not a caller's xlabel=/ylabel=).
                 fit_automatic=(
-                    ([(shared_xlabel_artist, 'x')]
-                     if not isinstance(shared_xlabel, str) else [])
-                    + ([(shared_ylabel_artist, 'y')]
-                       if not isinstance(shared_ylabel, str) else [])
+                    ([(shared_xlabel_artist, 'x')] if _auto_x else [])
+                    + ([(shared_ylabel_artist, 'y')] if _auto_y else [])
                     + ([(fig._suptitle, 'title')] if not title else [])))
+        # PHASE_13_114_DF B114-02: the final fit check on every 2-D Figure.
+        _finish_facet_text_fit(fig, [ax for ax in axes.flat if ax.get_visible()],
+                               drawn=_positioned_114)
 
         if any(isinstance(k, tuple) for k in stats_grid):
             aggregated_fits = {}
@@ -9863,7 +10225,7 @@ class DFDraw:
         if xlabel is None:
             duck_label = self._get_label(col_expr)
             if duck_label is not None:
-                xlabel = duck_label
+                xlabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
 
         # Phase 13.32.DF Sub-fix 3 (AD-79): facet_by-driven dispatch via the
         # channel framework. Takes precedence over legacy facet=True path.
@@ -10345,11 +10707,11 @@ class DFDraw:
         if xlabel is None:
             duck_label = self._get_label(x_expr)
             if duck_label is not None:
-                xlabel = duck_label
+                xlabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         if ylabel is None:
             duck_label = self._get_label(y_expr)
             if duck_label is not None:
-                ylabel = duck_label
+                ylabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
 
         # Phase 13.32.DF Sub-fix 3 (AD-79): facet_by-driven dispatch via the
         # channel framework. Takes precedence over legacy facet=True path.
@@ -11689,11 +12051,11 @@ class DFDraw:
         elif xlabel is None:
             duck_label = self._get_label(x_expr)
             if duck_label is not None:
-                xlabel = duck_label
+                xlabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         if ylabel is None and isinstance(y_expr, str):
             duck_label = self._get_label(y_expr)
             if duck_label is not None:
-                ylabel = duck_label
+                ylabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         
         # Phase 13.27.DF (Phase D): Facet routing through channel framework.
         # Backward compat: facet=True is normalized to facet_by='group_by' (AD-67).
@@ -12527,11 +12889,11 @@ class DFDraw:
         if xlabel is None:
             duck_label = self._get_label(x_expr)
             if duck_label is not None:
-                xlabel = duck_label
+                xlabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         if ylabel is None:
             duck_label = self._get_label(y_expr)
             if duck_label is not None:
-                ylabel = duck_label
+                ylabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
 
         # Phase 13.32.DF Sub-fix 3 (AD-79): facet_by-driven dispatch via the
         # channel framework. Takes precedence over legacy facet=True path.
@@ -12777,11 +13139,11 @@ class DFDraw:
         if xlabel is None:
             duck_label = self._get_label(x_expr)
             if duck_label is not None:
-                xlabel = duck_label
+                xlabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         if ylabel is None:
             duck_label = self._get_label(y_expr)
             if duck_label is not None:
-                ylabel = duck_label
+                ylabel = _MetadataLabel(duck_label)   # PHASE_13_114_DF
         
         # Facet mode (same=True ignored in facet mode)
         if facet and group_by is not None:

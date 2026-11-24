@@ -111,6 +111,16 @@ DEFAULT_STYLE: Dict[str, Any] = {
     # None is the factory legacy value; omission of the public parameter may
     # inherit a non-None active style, while explicit None forces legacy.
     "facet.label_format": None,
+
+    # PHASE_13_114_DF: fitting of the texts dfdraw writes itself on faceted
+    # plots (panel titles, panel axis labels, headings, shared titles, the
+    # automatic Figure title).  Steps tried in order; "shorten" only as the
+    # last step; () switches every fit off.  See plots/_text_fit.py.
+    "text_fit.strategy": ("wrap", "shrink"),
+    "text_fit.min_fontsize": 7.0,
+    "text_fit.max_lines": 3,
+    "text_fit.break_chars": "/*+-, ",
+    "text_fit.min_fragment_chars": 3,
     
     # Colors & markers
     "colors.palette": "tab10",
@@ -434,6 +444,9 @@ def set_style(style: Union[str, Dict[str, Any], None] = None) -> None:
         invalid_keys = set(style.keys()) - set(DEFAULT_STYLE.keys())
         if invalid_keys:
             raise ValueError(f"Unknown style keys: {invalid_keys}")
+        # PHASE_13_114_DF: refuse a bad text_fit.* value before anything changes.
+        from .plots._text_fit import validate_text_fit_style
+        validate_text_fit_style(style)
         _current_style.update(style)
         _apply_to_matplotlib()
         return
