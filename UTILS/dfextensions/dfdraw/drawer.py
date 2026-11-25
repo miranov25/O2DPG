@@ -1497,16 +1497,32 @@ def _caller_label(value):
 
 
 def _full_text(text):
-    """The text before any fit (PHASE_13_114_DF B114-04)."""
-    full = getattr(text, '_dfdraw_full_text', None)
-    return full if full is not None else text.get_text()
+    """The text before any fit (PHASE_13_114_DF B114-04; S1b C04: not an old
+    original once the text object shows a new text)."""
+    return _tf.full_text(text)
 
 
-def _mark_automatic(*texts):
-    """Mark texts that dfdraw wrote itself; only these are fitted."""
+def _mark_automatic(*texts, role=None):
+    """Mark texts that dfdraw wrote itself; only these are fitted.  ``role``
+    names a Figure-level text in the warning (S1b C01), for example
+    'column heading 2'."""
     for text in texts:
         if text is not None:
             text._dfdraw_auto_text = True
+            if role is not None:
+                text._dfdraw_role = role
+
+
+def _figure_text_role(fig, text):
+    """What a Figure-level text is, for the warning (S1b C01)."""
+    role = getattr(text, '_dfdraw_role', None)
+    if role:
+        return role
+    for attribute, name in (('_suptitle', 'Figure title'), ('_supxlabel', 'shared x title'),
+                            ('_supylabel', 'shared y title')):
+        if text is getattr(fig, attribute, None):
+            return name
+    return 'Figure text'
 
 
 def _panel_text_entries(panels):
@@ -1591,8 +1607,9 @@ def _fit_row_headings_before_layout(fig, texts, *, shared_ylabel_text=None,
 def _text_fit_problems(fig, panels, renderer):
     """Every panel text longer than its panel, every text off the Figure, two
     texts overlapping, a y label reaching another panel.  Legends and tick
-    labels are not checked.  Returns [(text, description, other text or
-    None)]."""
+    labels are not checked (S1b C02: the one layout pass keeps them clear; a
+    test measures it).  Returns [(text, role, problem, other text or None)],
+    for example (t, 'column heading 2', 'is off the Figure', None)."""
     width, height = fig.bbox.width, fig.bbox.height
     items = []
     for k, ax in enumerate(panels):
@@ -1607,27 +1624,28 @@ def _text_fit_problems(fig, panels, renderer):
                 items.append((text, role, box, size > limit + 1.0, ax))
     for text in fig.texts:
         if text.get_visible() and text.get_text():
-            items.append((text, 'Figure text', text.get_window_extent(renderer), False, None))
+            items.append((text, _figure_text_role(fig, text),
+                          text.get_window_extent(renderer), False, None))
     found = []
     for text, role, box, too_long, _ in items:
         if too_long:
-            found.append((text, f'{role} is longer than its panel', None))
+            found.append((text, role, 'is longer than its panel', None))
         if box.x0 < -1 or box.x1 > width + 1 or box.y0 < -1 or box.y1 > height + 1:
-            found.append((text, f'{role} is off the Figure', None))
+            found.append((text, role, 'is off the Figure', None))
     for i in range(len(items)):
         for j in range(i + 1, len(items)):
             a, b = items[i][2], items[j][2]
             if (min(a.x1, b.x1) - max(a.x0, b.x0) > 1.0
                     and min(a.y1, b.y1) - max(a.y0, b.y0) > 1.0):
-                found.append((items[i][0], f'{items[i][1]} overlaps {items[j][1]}',
+                found.append((items[i][0], items[i][1], f'overlaps {items[j][1]}',
                               items[j][0]))
-                found.append((items[j][0], f'{items[j][1]} overlaps {items[i][1]}',
+                found.append((items[j][0], items[j][1], f'overlaps {items[i][1]}',
                               items[i][0]))
     for text, role, box, _, ax in items:
         if ax is not None and text is ax.yaxis.label:
             for other in panels:
                 if other is not ax and box.overlaps(other.get_window_extent(renderer)):
-                    found.append((text, f'{role} reaches another panel', None))
+                    found.append((text, role, 'reaches another panel', None))
     return found
 
 
@@ -1660,7 +1678,7 @@ def _finish_facet_text_fit(fig, panels, *, drawn=False):
                 own = id(text) in panel_texts
                 return not any(t is text and not (own and other is not None
                                                   and id(other) in panel_texts)
-                               for t, _, other in
+                               for t, _, _, other in
                                _text_fit_problems(fig, panels, renderer))
             if fits():
                 continue
@@ -1677,17 +1695,21 @@ def _finish_facet_text_fit(fig, panels, *, drawn=False):
                 # (for example below the Figure by tight margins); a smaller
                 # font does not help it, so it keeps its text and size.  A
                 # panel text keeps the smaller size: it overlaps less.
-                text.set_text(before[0])
+                _tf.set_fitted_text(text, before[0])
                 text.set_fontsize(before[1])
     problems = _text_fit_problems(fig, panels, renderer)
     if problems:
-        lines, seen = [], set()
-        for text, description, _ in problems:
-            if description in seen:
-                continue
-            seen.add(description)
-            lines.append(f'  - {description}: {_full_text(text)!r}' if text is not None
-                         else f'  - {description}')
+        # S1b C01: one line per text that does not fit, with all its
+        # problems; two texts with the same kind of problem are two lines.
+        order, per_text = [], {}
+        for text, role, problem, _ in problems:
+            if id(text) not in per_text:
+                per_text[id(text)] = (text, role, [])
+                order.append(id(text))
+            if problem not in per_text[id(text)][2]:
+                per_text[id(text)][2].append(problem)
+        lines = [f'  - {role} {_full_text(text)!r}: {"; ".join(found)}'
+                 for text, role, found in (per_text[key] for key in order)]
         warnings.warn(
             'PHASE_13_114: some texts of this faceted Figure do not fit their space '
             f'(text_fit.strategy={policy["strategy"]}):\n' + '\n'.join(lines)
@@ -1875,7 +1897,8 @@ def _position_nd_figure_decorations(fig, axes_grid, *,
             for heading in row_headings:
                 text = heading.get_text()
                 if ', ' in text and '\n' not in text:
-                    heading.set_text(text.replace(', ', ',\n', 1))
+                    # PHASE_13_114 S1b: keep the original with the new text
+                    _tf.set_fitted_text(heading, text.replace(', ', ',\n', 1))
         left_edge = min(bbox(h).x0 for h in row_headings)
     if shared_ylabel is not None:
         shift_x(shared_ylabel, left_edge - gap - bbox(shared_ylabel).x1)
@@ -7783,7 +7806,7 @@ class DFDraw:
                                        str(value), ha='center', va='bottom',
                                        fontsize=10)
                     # PHASE_13_114_DF: an outer heading is fitted like a title.
-                    _mark_automatic(heading)
+                    _mark_automatic(heading, role=f'heading of panel {i + 1}')
                     _r114 = fig.canvas.get_renderer()
                     _fit_text_to_extent(heading, _r114,
                                         ax.get_window_extent(_r114).width, 'x')
@@ -8390,7 +8413,7 @@ class DFDraw:
                     (pos.x0 + pos.x1) / 2, pos.y1 + 0.012,
                     col_display_values[j], ha='center', va='bottom', fontsize=10))
                 # PHASE_13_114_DF: an outer column heading is fitted like a title.
-                _mark_automatic(column_headings[-1])
+                _mark_automatic(column_headings[-1], role=f'column heading {j + 1}')
                 _r114 = fig.canvas.get_renderer()
                 _fit_text_to_extent(column_headings[-1], _r114,
                                     axes[0, j].get_window_extent(_r114).width, 'x')
@@ -8407,12 +8430,10 @@ class DFDraw:
                     pos.x0 - 0.04, (pos.y0 + pos.y1) / 2,
                     text, ha='right', va='center', fontsize=10))
                 # PHASE_13_114_DF: the text and size fitted before the layout.
-                _mark_automatic(row_headings[-1])
+                _mark_automatic(row_headings[-1], role=f'row heading {i + 1}')
                 if _row_heading_texts is not None:
                     _fitted_text, _fitted_size = _row_heading_texts[i]
-                    if _fitted_text != text:
-                        row_headings[-1]._dfdraw_full_text = text
-                    row_headings[-1].set_text(_fitted_text)
+                    _tf.set_fitted_text(row_headings[-1], _fitted_text)   # S1b C04
                     row_headings[-1].set_fontsize(_fitted_size)
 
         # PHASE_13_114_DF F-9: a title made from the caller's own

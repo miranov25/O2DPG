@@ -16,7 +16,9 @@ y label taller than its panel) is fitted by the steps of the style key
 
 No character is lost by wrapping: a break after a space keeps the space at
 the end of the line.  The original text is kept on the text object as
-``_dfdraw_full_text`` whenever a fit changes it.  An empty strategy ``()``
+``_dfdraw_full_text`` whenever a fit changes it; ``full_text(text)`` reads
+it, and forgets it once the text object shows a text the fit did not leave
+(S1b: Matplotlib reuses a title object for a new title).  An empty strategy ``()``
 switches every fit off.
 
 The style keys are validated by ``validate_text_fit_style`` when they are set.
@@ -149,13 +151,63 @@ def _length(text, renderer, along):
     return box.height if along == 'y' else box.width
 
 
+def _stored_full_text(text):
+    """The stored original, or None.  It is valid only while the text object
+    still shows what the last fit left (``_dfdraw_fitted_text``): a text object
+    that Matplotlib reuses with a new text (``Axes.set_title`` keeps the same
+    object) must not keep the old original (S1b, review finding C04)."""
+    full = getattr(text, '_dfdraw_full_text', None)
+    if full is not None and getattr(text, '_dfdraw_fitted_text', None) == text.get_text():
+        return full
+    return None
+
+
+def _forget_stale_full_text(text):
+    if (getattr(text, '_dfdraw_full_text', None) is not None
+            and _stored_full_text(text) is None):
+        del text._dfdraw_full_text
+        if hasattr(text, '_dfdraw_fitted_text'):
+            del text._dfdraw_fitted_text
+
+
 def remember_full_text(text):
-    if getattr(text, '_dfdraw_full_text', None) is None:
+    """Store the original before a fit changes the text (kept if already
+    stored and still valid)."""
+    if _stored_full_text(text) is None:
         text._dfdraw_full_text = text.get_text()
+        text._dfdraw_fitted_text = text.get_text()
 
 
-def fit_text_to_extent(text, renderer, limit_px, along, *, policy=None, steps=None,
-                       fits=None, allow_shorten=None, max_perp_px=None):
+def full_text(text):
+    """The text before any fit: the stored original while it is valid, else
+    the text shown."""
+    full = _stored_full_text(text)
+    return full if full is not None else text.get_text()
+
+
+def set_fitted_text(text, new):
+    """Show ``new`` on a text object that dfdraw fits, keeping its original
+    (no stored original when ``new`` equals the text shown)."""
+    if new == text.get_text():
+        return
+    remember_full_text(text)
+    text.set_text(new)
+    text._dfdraw_fitted_text = new
+
+
+def fit_text_to_extent(text, renderer, limit_px, along, **kwargs):
+    """Make ``text`` no longer than ``limit_px`` along 'x' (width) or 'y'
+    (height); see ``_fit_steps``.  Keeps ``_dfdraw_full_text`` (the original)
+    and ``_dfdraw_fitted_text`` (the text the fit left) together."""
+    _forget_stale_full_text(text)
+    result = _fit_steps(text, renderer, limit_px, along, **kwargs)
+    if getattr(text, '_dfdraw_full_text', None) is not None:
+        text._dfdraw_fitted_text = text.get_text()
+    return result
+
+
+def _fit_steps(text, renderer, limit_px, along, *, policy=None, steps=None,
+               fits=None, allow_shorten=None, max_perp_px=None):
     """Make ``text`` no longer than ``limit_px`` along 'x' (width) or 'y'
     (height), with the steps of the strategy in order.
 

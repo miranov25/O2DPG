@@ -20,6 +20,17 @@ before any product code is changed.
 * ``test_S1_*``: added with S1 for rules S1 introduced (break before a sign,
   shortening refused when texts would read the same, the routes that cannot
   fit and must warn, the open decision F-12).
+* ``test_S1b_*``: added with S1b (2026-11-24) for the findings of the
+  consolidated S1 review (GPT38, 2026-11-24): C01 the warning must name every
+  text that does not fit, also two Figure texts with the same kind of problem;
+  C02 no automatic text lies on a tick label or a legend; C04 a title object
+  that is reused with a new text forgets the old full text.  C05: the route
+  ``selection-vector-overlay`` is drawn 24 inches wide (was 16).  On this
+  route the panel width does not grow with the Figure width (start code too:
+  365 px at 16 inches, 48 px at 17, 385 px at 22 on Matplotlib 3.8.2), so 16
+  inches was a lucky size; at 24 inches the panels are 519-582 px wide on
+  Matplotlib 3.8.2, 3.10.8 and 3.11.2.  The panel-width defect itself is
+  left to the layout phase.
 
 S1 changes to the S0 tests (each explained in the S1 CRR):
 
@@ -245,8 +256,9 @@ FIT_ROUTES = {
     '3d-profile-moderate-names': (LONG_SCALAR, dict(
         type='profile', bins=20, facet_by=[ROWS_MODERATE, COLS_MODERATE, 'd3'],
         facet_by_bins=[2, 2, None])),
-    'selection-vector-overlay-16x5': (LONG_SCALAR, dict(
-        type='profile', bins=20, facet_by='cat', vector_compose='outer', figsize=(16, 5),
+    # S1b C05: 24 inches wide (16 was a lucky size, see the module docstring)
+    'selection-vector-overlay-24x5': (LONG_SCALAR, dict(
+        type='profile', bins=20, facet_by='cat', vector_compose='outer', figsize=(24, 5),
         selection_vector=[f'{NAME.format(0)}>1', f'{NAME.format(0)}<=1'])),
     'normalize-facet': (LONG_SCALAR, dict(
         type='profile', bins=20, normalize='delta', facet_by='cat',
@@ -696,3 +708,164 @@ def test_CTL_T16_panel_numbers_equal_the_unfaceted_profiles():
         reference = single[0].axes[0].lines[0].get_ydata()
         np.testing.assert_allclose(faceted[k], reference, rtol=0, atol=0)
         assert all(math.isfinite(v) for v in reference)
+
+
+# --------------------------------------------------------------------------
+# S1b (2026-11-24): findings of the consolidated S1 review
+#   C01  the one warning must name every text that does not fit, also two
+#        Figure texts (headings) with the same kind of problem;
+#   C02  no automatic text lies on a drawn tick label or on a legend;
+#   C04  a text object reused with a new text forgets the old full text.
+# --------------------------------------------------------------------------
+import re  # noqa: E402
+
+_PROBLEM_NAME = re.compile(r'(title|ylabel|xlabel) of panel (\d+)|Figure text (\d+)')
+
+
+def _offending_texts(fig):
+    """The text objects named by ``_problems`` (both sides of an overlap)."""
+    panels = _panels(fig)
+    visible = [t for t in fig.texts if t.get_visible() and t.get_text()]
+    found = []
+    for problem in _problems(fig):
+        for kind, panel, figure_text in _PROBLEM_NAME.findall(problem):
+            if figure_text:
+                text = visible[int(figure_text)]
+            else:
+                ax = panels[int(panel)]
+                text = {'title': ax.title, 'ylabel': ax.yaxis.label,
+                        'xlabel': ax.xaxis.label}[kind]
+            if all(text is not t for t in found):
+                found.append(text)
+    return found
+
+
+def test_S1b_C01_warning_names_two_figure_texts_with_the_same_problem():
+    """The reviewers' call: two automatic Figure texts, both off the Figure."""
+    set_style({'text_fit.strategy': ()})
+    fig = plt.figure(figsize=(3, 2))
+    first = fig.text(-0.4, 0.75, 'FIRST automatic heading')
+    second = fig.text(-0.4, 0.25, 'SECOND automatic heading')
+    first._dfdraw_auto_text = second._dfdraw_auto_text = True
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        drawer_module._finish_facet_text_fit(fig, [], drawn=False)
+    new = _new_warnings([str(w.message) for w in caught])
+    assert len(new) == 1, new
+    assert 'FIRST automatic heading' in new[0] and 'SECOND automatic heading' in new[0], new[0]
+    assert new[0].count('automatic heading') == 2, new[0]
+
+
+# Routes whose texts do not fit: the outer headings with fitting switched off
+# (several headings with the same kind of problem), and every WARN route.
+C01_ROUTES = {
+    '2d-outer-headings-fit-off': (LONG_SCALAR, dict(
+        type='profile', bins=20, facet_by=['cat2', 'cat'], facet_labels='outer',
+        figsize=(8, 6)), ()),
+    '1d-outer-headings-fit-off': (LONG_VECTOR, dict(
+        type='profile', bins=20, facet_by='vector', facet_labels='outer',
+        figsize=(6, 4)), ()),
+}
+C01_ROUTES.update({name: (expr, kw, None) for name, (expr, kw) in WARN_ROUTES.items()})
+
+
+@pytest.mark.parametrize('route', list(C01_ROUTES))
+def test_S1b_C01_warning_names_every_text_that_does_not_fit(route):
+    expr, kw, strategy = C01_ROUTES[route]
+    if strategy is not None:
+        set_style({'text_fit.strategy': strategy})
+    figs, messages = _draw(expr, **kw)
+    new = _new_warnings(messages)
+    with_problems = [fig for fig in figs if _problems(fig)]
+    assert with_problems and len(new) == len(with_problems), new
+    for fig, message in zip(with_problems, new):
+        missing = [drawer_module._full_text(t) for t in _offending_texts(fig)
+                   if repr(drawer_module._full_text(t)) not in message]
+        assert missing == [], (missing, message)
+
+
+def _drawn_tick_label_boxes(fig, renderer):
+    """The tick labels Matplotlib draws: inside the view interval (an Axis
+    keeps old tick objects beyond it, with stale texts, that are not drawn)."""
+    boxes = []
+    for k, ax in enumerate(_panels(fig)):
+        for axis in (ax.xaxis, ax.yaxis):
+            lo, hi = sorted(axis.get_view_interval())
+            eps = 1e-9 * max(1.0, abs(hi - lo))
+            for tick in axis.get_major_ticks() + axis.get_minor_ticks():
+                if not lo - eps <= tick.get_loc() <= hi + eps:
+                    continue
+                for label in (tick.label1, tick.label2):
+                    if label.get_visible() and label.get_text():
+                        boxes.append((f'tick label {label.get_text()!r} of panel {k}',
+                                      label.get_window_extent(renderer)))
+    return boxes
+
+
+QA_SHAPE = ('[' + ','.join([NAME.format(0), f'{NAME.format(1)}*{NAME.format(2)}',
+                            f'{NAME.format(3)}*{NAME.format(2)}']) + ']:mdEdx1_V3')
+C02_ROUTES = dict(FIT_ROUTES)
+# the shape of a real QA page: three long curves, 4 bins of a column, 2
+# columns, one shared legend, one y range, quantile lines, automatic title
+C02_ROUTES['qa-page-2x2-shared-legend'] = (QA_SHAPE, dict(
+    type='profile', bins=20, quantiles=[0.11, 0.5, 0.9], legend='shared', share_y='all',
+    auto_title=True, facet_by=ROWS, facet_by_bins=4, ncols=2))
+
+
+@pytest.mark.parametrize('route', list(C02_ROUTES))
+def test_S1b_C02_no_automatic_text_on_a_tick_label_or_legend(route):
+    """Tick labels and legends are not fitted (legend texts: AD-6), so the
+    final check does not list them; the one layout pass keeps them clear of
+    the fitted texts.  This test measures that on every FIT route."""
+    expr, kw = C02_ROUTES[route]
+    figs, _ = _draw(expr, **kw)
+    hits = []
+    for fig in figs:
+        fig.canvas.draw()
+        r = fig.canvas.get_renderer()
+        texts = []
+        for k, ax in enumerate(_panels(fig)):
+            texts += [(f'{name} of panel {k}', t) for name, t in
+                      (('title', ax.title), ('x label', ax.xaxis.label),
+                       ('y label', ax.yaxis.label)) if t.get_visible() and t.get_text()]
+        texts += [(f'Figure text {t.get_text()[:30]!r}', t) for t in fig.texts
+                  if t.get_visible() and t.get_text()]
+        obstacles = _drawn_tick_label_boxes(fig, r)
+        legends = list(fig.legends) + [ax.get_legend() for ax in fig.axes
+                                       if ax.get_legend() is not None]
+        obstacles += [(f'legend {j}', lg.get_window_extent(r))
+                      for j, lg in enumerate(legends) if lg.get_visible()]
+        for name, text in texts:
+            a = text.get_window_extent(r)
+            for other, b in obstacles:
+                if (min(a.x1, b.x1) - max(a.x0, b.x0) > 1.0
+                        and min(a.y1, b.y1) - max(a.y0, b.y0) > 1.0):
+                    hits.append(f'{name} lies on {other}')
+    assert hits == [], hits
+
+
+def test_S1b_C04_reused_text_object_forgets_the_old_full_text():
+    fig, ax = plt.subplots(figsize=(3, 2))
+    renderer = fig.canvas.get_renderer()
+    first = '/'.join(['first_TaylorV3FitFull_v2'] * 4)        # '/' is a break point
+    second = '/'.join(['second_QtmV3FitFull_v2occ'] * 4)
+    ax.set_title(first)
+    drawer_module._fit_text_to_extent(ax.title, renderer, 50.0, 'x')
+    assert ax.title.get_text() != first and drawer_module._full_text(ax.title) == first
+    ax.set_title('short')                       # the same Text object, a new text
+    assert drawer_module._full_text(ax.title) == 'short'
+    ax.set_title(second)
+    drawer_module._fit_text_to_extent(ax.title, renderer, 50.0, 'x')
+    assert drawer_module._full_text(ax.title) == second
+    assert getattr(ax.title, '_dfdraw_full_text', None) == second
+
+
+def test_S1b_C04_a_second_fit_of_the_same_text_keeps_the_first_original():
+    fig, ax = plt.subplots(figsize=(3, 2))
+    renderer = fig.canvas.get_renderer()
+    original = '/'.join(['a_TaylorV3FitFull_v2'] * 4)
+    ax.set_title(original)
+    drawer_module._fit_text_to_extent(ax.title, renderer, 120.0, 'x')
+    assert ax.title.get_text() != original
+    drawer_module._fit_text_to_extent(ax.title, renderer, 40.0, 'x')
+    assert drawer_module._full_text(ax.title) == original
