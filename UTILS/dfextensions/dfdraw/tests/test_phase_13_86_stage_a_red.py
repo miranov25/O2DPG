@@ -392,6 +392,7 @@ _FACET_DISPOSITIONS = {
         "FORWARDED": {
             "selection", "bins", "range", "norm", "stats", "title", "xlabel", "ylabel",
             "group_by", "ncols", "sharex", "sharey", "top_k", "auto_title",
+            "group_by_scope",  # PHASE_13_116_DF S3: typed hist -> facet policy owner
             "stat_fields", "nan_policy", "time_format", "cumulative", "weights",
             "facet_by", "facet_by_bins", "facet_by_quantiles",
             "share_x", "share_y", "share_across_figures",
@@ -530,6 +531,7 @@ _DRAW_TO_TYPED_DISPOSITIONS = {
     "hist": {
         "FORWARDED": {
             "selection", "group_by", "facet",
+            "group_by_scope",  # PHASE_13_116_DF S3
             "bins", "stats", "norm", "title", "ax", "sample",
             "save", "same", "nan_policy", "facet_by",
             "facet_by_bins", "facet_by_quantiles", "share_x", "share_y",

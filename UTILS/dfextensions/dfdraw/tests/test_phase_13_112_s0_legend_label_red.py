@@ -501,13 +501,12 @@ def test_S2_F5_mutant_equal_names_different_edges_refused():
                        'group_by_scope')
 
 
-def test_S2_F5_hist_cells_with_different_intervals_refused():
-    df = _cells_differ(_frame())
-    _no_figure_created(
-        lambda: DFDraw(df).draw('y1', type='hist', bins=30, group_by='p',
-                                group_by_bins=3, facet_by='a', facet_by_bins=2,
-                                legend='shared'),
-        'group_by_scope')
+# PHASE_13_116_DF S3 (Architect decision 2026-12-10, bug report
+# BUG_DFDRAW_20261210_GlobalGroupBinsHistogramFacets): the histogram case
+# test_S2_F5_hist_cells_with_different_intervals_refused is removed.  A
+# faceted histogram with legend='shared' and group bins given as a count now
+# takes one set of global intervals, as a profile does; see
+# test_phase_13_116_s3_hist_global_group.py::test_RED_G02_*.
 
 
 def test_S2_F5_3d_refusal_leaves_no_page_open():

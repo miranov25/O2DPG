@@ -377,7 +377,10 @@ def _group_scope_is_global(values):
     shared = legend == 'shared' or (isinstance(legend, dict)
                                     and legend.get('mode') == 'shared')
     kind = values.get('type')
-    is_profile = kind == 'profile' or (kind is None and values.get('_method') == 'profile')
+    # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210 GHB-02): faceted histograms
+    # follow the same rule as profiles.
+    is_profile = kind in ('profile', 'hist') or (
+        kind is None and values.get('_method') in ('profile', 'hist'))
     bins, quant = values.get('group_by_bins'), values.get('group_by_quantiles')
     by_count = quant is not None or (
         isinstance(bins, (int, np.integer)) and not isinstance(bins, bool))
@@ -385,6 +388,83 @@ def _group_scope_is_global(values):
     levels = len(facets) if isinstance(facets, list) else 1
     return bool(shared and is_profile and by_count and levels in (1, 2)
                 and values.get('top_k') is None)
+
+
+def _hist_global_group_edges(drawer, df, group_by, plot_kwargs):
+    """PHASE_13_116_DF S3 (BUG_DFDRAW_20261210, GHB-01..GHB-05): one set of
+    group intervals for a faceted histogram.
+
+    ``group_by_bins=N`` / ``group_by_quantiles=N`` given as a count are
+    resolved once, on the Figure domain ``df`` (the selected and sampled
+    rows; rows without a finite group value take no part; the histogram
+    ``range=`` plays no part), with the same pandas rule a single histogram
+    uses: ``pd.cut(values, N)`` or ``pd.qcut(values, N, duplicates='drop')``.
+    The resulting edges replace the count, so every cell runs the existing
+    explicit-edges route (PHASE_13_112 F-5): the same intervals, labels and
+    colour ranks in every cell, and the existing shared-legend identity
+    check.  Explicit edges and categorical groups are already global and
+    are left unchanged.
+
+    ``pd.qcut`` closes its first interval on the left; an explicit-edges
+    ``pd.cut`` does not.  S3 v0.2 (review finding S3-1/P2-1): the first
+    quantile edge is lowered by pandas' own rule for ``cut`` with a count,
+    0.1 % of the value span (0.1 % of |minimum| when all values are equal,
+    0.001 when they are all 0).  It never passes a data value, so every row
+    keeps the interval ``pd.qcut`` gives it.  The former ``nextafter``
+    edge was -5e-324 for a minimum of exactly 0, which pandas cannot label.
+
+    Called only when the global scope was asked for, before any Figure
+    exists: a group that is not a column, or has no finite value, is
+    refused here instead of in the first cell.
+    """
+    bins = plot_kwargs.get('group_by_bins')
+    quantiles = plot_kwargs.get('group_by_quantiles')
+    by_count = (quantiles is not None) or (
+        isinstance(bins, (int, np.integer)) and not isinstance(bins, bool))
+    if not by_count or not isinstance(group_by, str):
+        return
+    if group_by not in df.columns:
+        from .plots._validation import validate_column_references
+        validate_column_references(df, {'group_by': group_by},
+                                   names=('group_by',), context='hist')
+        return
+    if bins is not None and quantiles is not None:
+        raise ValueError('group_by_bins and group_by_quantiles are exclusive')
+    values = df[group_by]
+    if values.dtype == np.float16:
+        values = values.astype(np.float32)
+    if values.dtype.kind not in 'biuf':
+        raise ValueError('numeric group binning requires a numeric group_by')
+    values = values[np.isfinite(values.to_numpy(dtype=float))]
+    if values.empty:
+        raise ValueError(
+            f'group_by={group_by!r} has no finite value in the selected rows; '
+            'global group intervals cannot be computed')
+    if quantiles is not None:
+        if (isinstance(quantiles, (bool, np.bool_))
+                or not isinstance(quantiles, (int, np.integer)) or quantiles < 1):
+            raise ValueError('group_by_quantiles must be a positive integer '
+                             'count with a global group scope')
+        _, edges = pd.qcut(values, q=quantiles, duplicates='drop', retbins=True)
+        edges = np.asarray(edges, dtype=float)
+        low, high = float(values.min()), float(values.max())
+        span = high - low
+        if span == 0:
+            span = abs(low) if low != 0 else 1.0
+        edges[0] = low - 0.001 * span
+    else:
+        if bins < 1:
+            raise ValueError('group_by_bins must be a positive integer count')
+        _, edges = pd.cut(values, bins=bins, retbins=True)
+        edges = np.asarray(edges, dtype=float)
+    plot_kwargs['group_by_bins'] = list(edges)
+    plot_kwargs.pop('group_by_quantiles', None)
+    # PHASE_13_113_DF F112-02: the legend title names the number of bins
+    # the binning produced (duplicate quantile edges collapse).
+    parts = getattr(drawer, '_group_legend_title_parts', None)
+    if parts is not None:
+        drawer._group_legend_title_default = _group_legend_title(
+            n_defined=len(edges) - 1, **parts)
 
 
 def _with_group_legend_title(method):
@@ -6462,11 +6542,11 @@ class DFDraw:
         # legend needs one set of group intervals.  Decided from the call's
         # arguments alone, before anything is drawn:
         # * bins given as a count (group_by_bins=N / group_by_quantiles=N)
-        #   with group_by_scope='auto' on a profile -> computed once for the
-        #   whole Figure (global scope);
+        #   with group_by_scope='auto' on a profile or (PHASE_13_116_DF S3)
+        #   a histogram -> computed once for the whole Figure (global scope);
         # * bins given as explicit edges -> the same in every cell, allowed;
-        # * explicit group_by_scope='facet', a histogram, 3-level facets or
-        #   top_k (no global scope there) -> refused here, before drawing.
+        # * explicit group_by_scope='facet', 3-level facets or top_k (no
+        #   global scope there) -> refused here, before drawing.
         _req_legend = plot_kwargs.get('_facet_legend_spec')
         _gb_bins = plot_kwargs.get('group_by_bins')
         _gb_quant = plot_kwargs.get('group_by_quantiles')
@@ -6479,7 +6559,9 @@ class DFDraw:
                 and isinstance(_req_legend, dict)
                 and _req_legend.get('mode') == 'shared'):
             _levels = len(facet_by) if isinstance(facet_by, list) else 1
-            if (plot_kind == 'profile' and group_scope == 'auto'
+            # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210 GHB-02): faceted
+            # histograms take the global intervals as profiles do.
+            if (plot_kind in ('profile', 'hist') and group_scope == 'auto'
                     and _levels in (1, 2) and top_k is None):
                 group_scope = 'global'
             elif group_scope != 'global':
@@ -6489,15 +6571,26 @@ class DFDraw:
                     "as a count are computed separately in each facet cell "
                     + ("(group_by_scope='facet' was requested). "
                        if group_scope == 'facet' else
-                       "(global bins are available only for profiles with "
-                       "1 or 2 facet levels and without top_k). ")
-                    + "Use group_by_scope='global' on a profile, give the bins "
+                       "(global bins are available only for profiles and "
+                       "histograms with 1 or 2 facet levels and without "
+                       "top_k). ")
+                    + "Use group_by_scope='global', give the bins "
                     "as explicit edges (group_by_bins=[e0, e1, ...]), or a "
                     "legend mode other than 'shared' (dfdraw PHASE_13_112 F-5).")
         nd_vector = (plot_kind == 'profile' and isinstance(y_expr, list)
                      and isinstance(facet_by, list) and len(facet_by) == 2)
         global_scope = (plot_kind == 'profile' and
                         (group_scope == 'global' or (group_scope == 'auto' and nd_vector)))
+        # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210): a faceted histogram with
+        # global scope resolves its group intervals once for the whole
+        # Figure, in _hist_global_group_edges: the same domain rule as the
+        # profile's _scope_group_domain (the selected, sampled rows with a
+        # finite group value; the histogram range= plays no part), but its
+        # own implementation, because the histogram cells need edges, not
+        # labels.  Every cell then runs the existing explicit-edges route,
+        # which gives each interval one colour in every cell.
+        hist_global_scope = (plot_kind == 'hist' and group_scope == 'global'
+                             and group_by is not None)
         global_groups = None
         _nd98_group_is_binned = False
         if global_scope and group_by is None and (
@@ -6522,6 +6615,8 @@ class DFDraw:
             if _nd98_group_is_binned and _parts is not None:
                 self._group_legend_title_default = _group_legend_title(
                     n_defined=len(global_groups or []), **_parts)
+        if hist_global_scope:
+            _hist_global_group_edges(self, df, group_by, plot_kwargs)
         if global_scope and plot_kwargs.get('stat_list') is not None:
             # Stable physical color identity across sparse facet cells.
             plot_kwargs['_stat_group_order'] = global_groups or []
@@ -9027,8 +9122,11 @@ class DFDraw:
         group_by : str, optional
             Column for grouping (overlay or facet).
         group_by_scope : str, default 'auto'
-            On faceted profiles, resolve automatic group intervals globally
-            or separately per facet; 'auto' preserves existing behavior.
+            On faceted profiles and (PHASE_13_116_DF S3) faceted histograms,
+            resolve automatic group intervals (group_by_bins=N or
+            group_by_quantiles=N) once for the whole Figure ('global') or
+            separately per facet ('facet'). 'auto' keeps per-facet intervals,
+            except with legend='shared', where the intervals are global.
         facet : bool, default False
             If True with group_by, create subplots instead of overlay.
         bins : int or list, optional
@@ -9081,11 +9179,14 @@ class DFDraw:
         # Check before the profile2d early delegate (and before figsize can
         # allocate a Figure); that delegate otherwise silently drops this
         # named draw() parameter. The default 'auto' retains old behavior.
+        # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210 GHB-01): faceted
+        # histograms accept the scope too; hist() checks the combination.
         if group_by_scope != 'auto' and (
-                type != 'profile'
+                _TYPE_ALIASES.get(type, type) not in ('profile', 'hist')
                 or self._count_colons_outside_brackets(expr) == 2):
             raise NotImplementedError(
-                'group_by_scope is only supported on grouped faceted profiles')
+                'group_by_scope is only supported on grouped faceted profiles '
+                'and histograms')
 
         # PHASE_13_97_DF Stage A is a profile 2-D facet presentation
         # control. Explicit legacy is harmless elsewhere; explicit non-legacy
@@ -9301,6 +9402,7 @@ class DFDraw:
                     expr, selection=selection, bins=bins, stats=stats,
                     norm=norm, title=title, ax=ax, sample=sample, save=save,
                     group_by=group_by, facet=facet, same=same,
+                    group_by_scope=group_by_scope,
                     fit=fit, fit_textbox_kwargs=fit_textbox_kwargs,
                     summary_fit=summary_fit,
                     legend=legend, show_legend=show_legend,
@@ -9598,6 +9700,7 @@ class DFDraw:
                 expr, selection=selection, bins=bins, stats=stats,
                 norm=norm, title=title, ax=ax, sample=sample, 
                 save=save, group_by=group_by, facet=facet,
+                group_by_scope=group_by_scope,
                 same=same,
                 fit=fit, fit_textbox_kwargs=fit_textbox_kwargs,
                 summary_fit=summary_fit,
@@ -9828,6 +9931,10 @@ class DFDraw:
         group_by_quantiles: Optional[int] = None,
         hist_norm: Optional[str] = None,
         min_entries: int = 0,
+        # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210): 'auto' | 'global' |
+        # 'facet', as for profile(): where the group intervals of
+        # group_by_bins/group_by_quantiles given as a count are computed.
+        group_by_scope: str = "auto",
         # Phase 13.36.DF: user style overrides for group_by path (BUG-013 fix).
         # color applies uniformly to all groups. marker is consumed inside
         # _draw_hist_grouped() with a UserWarning (matplotlib's ax.hist does
@@ -9962,6 +10069,30 @@ class DFDraw:
             self._kwarg_typo_guard(kwargs, method='hist')
         if _hist_group_order is not None:
             kwargs['_stat_group_order'] = _hist_group_order
+
+        # PHASE_13_116_DF S3 (BUG_DFDRAW_20261210 GHB-01/GHB-06): the same
+        # checks as profile(), before any Figure exists.  A non-faceted
+        # histogram has one domain, so an explicit global scope there equals
+        # 'auto'.
+        if group_by_scope not in ('auto', 'global', 'facet'):
+            raise ValueError("group_by_scope must be 'auto', 'global', or 'facet'")
+        if group_by_scope != 'auto':
+            _plain_global_116 = (group_by_scope == 'global'
+                                 and group_by is not None
+                                 and facet_by is None and not facet)
+            if not _plain_global_116 and (
+                    group_by is None or facet_by is None
+                    or (isinstance(facet_by, list)
+                        and len(facet_by) not in (1, 2))
+                    or (isinstance(facet_by, str) and facet_by in (
+                        'vector', 'group_by', 'quantiles'))):
+                raise NotImplementedError(
+                    'explicit group_by_scope requires group_by and either '
+                    'a supported facet_by or a non-faceted global histogram')
+            if top_k is not None and group_by_scope == 'global':
+                raise NotImplementedError(
+                    'group_by_scope="global" with top_k is not supported; '
+                    'global top_k ranking must be resolved before faceting')
 
         # PHASE_13_107_DF: validate the quantile request before any Figure
         # exists, then carry it inward under private names that every
@@ -10464,6 +10595,8 @@ class DFDraw:
             fig, axes, stats_dict = self._dispatch_faceted_render(
                 df=df, x_expr=None, y_expr=col_expr,
                 facet_by=_effective_facet_by, plot_kind='hist',
+                # PHASE_13_116_DF S3: the facet coordinator owns the scope.
+                group_by_scope=group_by_scope,
                 _facet_legend_spec=_hist_legend_spec,
                 bins=bins, range=range, norm=norm,
                 stats=stats, title=title, xlabel=xlabel, ylabel=ylabel,

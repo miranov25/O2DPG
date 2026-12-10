@@ -245,11 +245,10 @@ def test_CTL_F112_02_title_unchanged_when_no_bin_collapses(case):
 
 # ---------------------------------------------------------------- F112-04
 
+# PHASE_13_116_DF S3 (Architect decision 2026-12-10): the cases 'hist-bins'
+# and 'hist-quantiles' are removed; group_by_scope='global' now works on
+# faceted histograms (test_phase_13_116_s3_hist_global_group.py).
 _GLOBAL_REFUSALS = {
-    'hist-bins': ('y', dict(type='hist', bins=8, group_by_bins=3,
-                            facet_by='a', facet_by_bins=2)),
-    'hist-quantiles': ('y', dict(type='hist', bins=8, group_by_quantiles=3,
-                                 facet_by='a', facet_by_bins=2)),
     'hist2d-bins': ('y:x', dict(type='hist2d', bins=8, group_by_bins=3,
                                 facet_by='a', facet_by_bins=2)),
     'scatter-bins': ('y:x', dict(type='scatter', group_by_bins=3,
