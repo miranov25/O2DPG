@@ -815,6 +815,43 @@ def _neutralise_quantile_legend(ax):
               loc=get_style_value("legend.loc", "best"))
 
 
+def _grid_stats_per_expression(stats_grid, expressions, facet_cols):
+    """PHASE_13_116_DF S2 (Architect decision 8): the statistics of a
+    histogram vector on a grid of two facet columns, in the structure the
+    one-facet vector histogram returns (PHASE_13_103): one dict per
+    expression, in expression order, with the statistics of every cell under
+    ``per_group``.  The cell key is the exact (row value, column value) pair
+    of the facet classification (intervals stay intervals), never the
+    rounded heading text.  An empty cell gives ``{'n': 0, 'empty': True}``
+    for every expression."""
+    cells = [key for key in stats_grid if isinstance(key, tuple)]
+    out = []
+    for k, expr in enumerate(expressions):
+        per_cell = {}
+        for key in cells:
+            cell = stats_grid[key]
+            if isinstance(cell, list) and k < len(cell):
+                per_cell[key] = cell[k]
+            elif isinstance(cell, dict) and cell.get('empty'):
+                per_cell[key] = {'n': 0, 'empty': True}
+            else:
+                # Never seen: every drawn cell returns one entry per
+                # expression.  A wrong attribution would be a silent wrong
+                # number, so stop instead.
+                raise RuntimeError(
+                    'PHASE_13_116 internal: cell statistics of the vector '
+                    f'histogram grid have an unexpected form at {key!r}')
+        out.append({
+            'n_groups': len(cells), 'groups': list(cells),
+            'per_group': per_cell, 'faceted': True,
+            'facet_by': list(facet_cols), 'expression': expr,
+            'expression_index': k, 'facet_mode': 'grid',
+            'n_total': int(sum(v.get('n', 0) for v in per_cell.values()
+                               if isinstance(v, dict))),
+        })
+    return out
+
+
 def _compose_facet_semantic_legend(fig, axes, *, expressions=(),
                                    paired_x_exprs=None,
                                    quantiles=None, legend_spec=None,
@@ -4492,6 +4529,54 @@ class DFDraw:
                 weights=kwargs.get('weights'),
             )
         
+        # PHASE_13_116_DF D116-01 (Architect decision 3 and option (a) of
+        # 2026-11-25): the title of several expressions on one Axes names
+        # every expression once.  Before, the titles appended per branch by
+        # same=True dropped the first branch ('rA0 vs x\nrA1 vs x' for
+        # [rC,rA0,rA1]) and were appended after a caller's title=.  The
+        # automatic title now has the style of the faceted title: "[a,b,c]"
+        # for a histogram, "[a,b,c] vs x" for a profile, plus the selection
+        # line once; a caller's title= wins and stands alone.
+        # Branches that differ by selection_vector/weights_vector keep their
+        # per-branch selection subtitles: those name what tells the branches
+        # apart (their legend entries repeat the expression, KD-12).
+        _vector_hist = draw_method == self.hist and group_by is None
+        _vector_title = (draw_method in (self.hist, self.profile)
+                         and group_by is None and ax is not None
+                         and not (_sel_active or _w_active))
+        if _vector_title and (kwargs.get('title') or kwargs.get('auto_title')):
+            _at116 = None
+            if not kwargs.get('title'):
+                try:
+                    from .plots._auto_title import (
+                        parse_auto_title_parts, build_auto_title, apply_auto_title,
+                        resolve_auto_title)
+                    _at116 = resolve_auto_title(kwargs.get('auto_title'))
+                except ImportError:
+                    _at116 = None
+            if kwargs.get('title') or _at116:
+                # remove the appended per-branch titles and selection
+                # subtitles (the selection appeared once per branch)
+                ax.set_title('')
+                for _t116 in list(ax.texts):
+                    if getattr(_t116, '_is_auto_subtitle', False):
+                        _t116.remove()
+            if kwargs.get('title'):
+                ax.set_title(kwargs['title'])
+            elif _at116:
+                _ys116 = '[' + ','.join(dict.fromkeys(map(str, y_list))) + ']'
+                _xs116 = [str(x) for x in dict.fromkeys(x_list or []) if x is not None]
+                if _vector_hist or not _xs116:
+                    _main116 = (_ys116, None)
+                else:
+                    _main116 = (_xs116[0] if len(_xs116) == 1
+                                else '[' + ','.join(_xs116) + ']', _ys116)
+                apply_auto_title(ax, build_auto_title(
+                    _main116[0], _main116[1],
+                    selection=kwargs.get('selection'),
+                    weights=kwargs.get('weights'),
+                    parts=parse_auto_title_parts(_at116)))
+
         # Phase 13.16.DF FIX1: auto_title failsafe for no-group_by case.
         # If auto_title was requested and the axes still have no title after
         # the loop (can happen if apply_auto_title from the plot module didn't
@@ -4517,7 +4602,21 @@ class DFDraw:
         
         # P1-8: deterministic y-axis label for vector (existing behavior).
         # PHASE_13_112_DF O-5/13.108: a ylabel= the user gave wins.
-        if ax is not None and kwargs.get('ylabel') is None:
+        # PHASE_13_116_DF D116-01: for a histogram the expression list is the
+        # X title (the Y title stays Count/Probability/Density, as drawn by
+        # draw_hist); one AliasDataFrame axis title shared by every
+        # expression is used instead of the list.
+        if _vector_hist and ax is not None:
+            if kwargs.get('xlabel') is None:
+                _md116 = [self._get_label(str(y)) for y in y_list]
+                if _md116 and _md116[0] is not None and len(set(_md116)) == 1:
+                    ax.set_xlabel(_MetadataLabel(_md116[0]))
+                else:
+                    _list116 = self._vector_list_label(y_list,
+                                                       prefix_rule=False)
+                    if _list116 is not None:
+                        ax.set_xlabel(_list116)
+        elif ax is not None and kwargs.get('ylabel') is None:
             self._set_vector_ylabel(ax, y_list, x_list)
         
         # Phase 13.16.DF FIX1 (B5): single tight_layout call at end.
@@ -4678,26 +4777,36 @@ class DFDraw:
           2. If all share a common prefix of length >= 2: use "{prefix}*"
           3. Otherwise: bracket-list notation, truncated if >40 chars
         """
+        text = self._vector_list_label(y_list)
+        if text is not None:
+            ax.set_ylabel(text)
+
+    @staticmethod
+    def _vector_list_label(y_list, prefix_rule=True):
+        """The axis title of several expressions (P1-8 rule, shared by the
+        profile Y title and, PHASE_13_116_DF, the histogram X title); None
+        for a single expression.  PHASE_13_116_DF S2: the histogram X title
+        passes prefix_rule=False and always lists the expressions (decision
+        3); the "<prefix>*" form gave "log(*" for log(...) expressions."""
         import os.path
         unique_ys = list(dict.fromkeys(y_list))  # preserve order, dedupe
         if len(unique_ys) <= 1:
-            return  # nothing to override
-        
+            return None  # nothing to override
+
         prefix = os.path.commonprefix(unique_ys)
-        if len(prefix) >= 2:
-            ax.set_ylabel(f"{prefix}*")
-        else:
-            joined = ", ".join(unique_ys)
-            if len(joined) > 40:
-                # PHASE_13_112_DF F-2: "(+n more)" only when names are
-                # really left out; up to three names are all shown, one
-                # per line.
-                if len(unique_ys) > 3:
-                    joined = (", ".join(unique_ys[:3])
-                              + f", ... (+{len(unique_ys) - 3} more)")
-                else:
-                    joined = ",\n".join(unique_ys)
-            ax.set_ylabel(f"[{joined}]")
+        if prefix_rule and len(prefix) >= 2:
+            return f"{prefix}*"
+        joined = ", ".join(unique_ys)
+        if len(joined) > 40:
+            # PHASE_13_112_DF F-2: "(+n more)" only when names are
+            # really left out; up to three names are all shown, one
+            # per line.
+            if len(unique_ys) > 3:
+                joined = (", ".join(unique_ys[:3])
+                          + f", ... (+{len(unique_ys) - 3} more)")
+            else:
+                joined = ",\n".join(unique_ys)
+        return f"[{joined}]"
     
     def _handle_same_post(self, ax, same, auto_title, selection, y_name,
                           x_name=None, group_by=None, weights=None):
@@ -4770,6 +4879,14 @@ class DFDraw:
                 [a for a in self._ordered_artists(ax) if any(a is o for o in _own)]
                 if _own else
                 ax.lines + list(ax.containers) + list(ax.patches) + ax.collections)
+            # PHASE_13_116_DF: a histogram curve is its patch; the invisible
+            # data line of its error bars comes first in the artist order and
+            # took the name, so the legend showed an error-bar line for the
+            # first expression and boxes for the others.
+            from matplotlib.patches import Patch as _Patch116
+            if any(isinstance(a, _Patch116) for a in _candidates):
+                _candidates = ([a for a in _candidates if isinstance(a, _Patch116)]
+                               + [a for a in _candidates if not isinstance(a, _Patch116)])
             for artist in _candidates:
                 label = artist.get_label()
                 if label is None or (isinstance(label, str) and label.startswith('_')):
@@ -6640,6 +6757,7 @@ class DFDraw:
                 if _color_plan is not None:
                     plot_kwargs['_nd_color_plan'] = _color_plan
 
+            _outer_names_116 = False
             # PHASE_13_94: bind physical group identity once on the
             # selected/sampled Figure domain. Do not modify scalar N-D paths.
             if plot_kind == 'profile' and isinstance(y_expr, list):
@@ -6661,6 +6779,11 @@ class DFDraw:
                 # without adding any public keyword or altering scalar facets.
                 if _nd_options['facet_labels'] is None:
                     _nd_options['facet_labels'] = 'outer'
+                    # PHASE_13_116_DF D116-02 (decision 2): these default
+                    # outer headings name the facet variable, as the
+                    # scalar grid does ("occ=(2.0, 4.0]"); an explicit
+                    # facet_labels='outer' keeps the value-only headings.
+                    _outer_names_116 = True
                 if _nd_options['shared_xlabel'] is None:
                     _nd_options['shared_xlabel'] = True
                 if _nd_options['shared_ylabel'] is None:
@@ -6731,6 +6854,7 @@ class DFDraw:
                     facet_label_format=_facet_label_spec,
                     _facet_legend_spec=_facet_legend_spec,
                     figsize=_requested_figsize,
+                    _outer_names=_outer_names_116,
                     **_nd_options, **plot_kwargs)
             elif n_dims == 3:
                 # 3D: loop over figID dimension, dispatch 2D per figID
@@ -7640,10 +7764,14 @@ class DFDraw:
                 _at = resolve_auto_title(_auto_title_val)
                 if _at:
                     parts = parse_auto_title_parts(_at)
+                    _y116 = (str(y_expr) if isinstance(y_expr, str) else
+                             '[' + ','.join(map(str, y_expr)) + ']')
+                    # PHASE_13_116_DF D116-01: a histogram has no X
+                    # expression; its title is the expression(s) alone, not
+                    # "<y> vs " with nothing after "vs".
                     td = build_auto_title(
-                        x_expr or '',
-                        (str(y_expr) if isinstance(y_expr, str) else
-                         '[' + ','.join(map(str, y_expr)) + ']'),
+                        x_expr if x_expr else _y116,
+                        _y116 if x_expr else None,
                         group_by=group_display_name if _facet_display_name != 'group_by' else None,
                         selection=plot_kwargs.get('selection'),
                         weights=None,
@@ -7980,6 +8108,9 @@ class DFDraw:
         # N-D cell. The normal scalar branch is untouched.
         if plot_kind == 'profile' and isinstance(y_expr, list):
             inner_expr = '[' + ','.join(map(str, y_expr)) + ']:' + str(x_expr)
+        elif plot_kind == 'hist' and isinstance(y_expr, list):
+            # PHASE_13_116_DF S2: the intact histogram vector of one cell
+            inner_expr = '[' + ','.join(map(str, y_expr)) + ']'
         elif isinstance(y_expr, str) and y_expr:
             inner_expr = f"{y_expr}:{x_expr}"
         else:
@@ -8026,11 +8157,21 @@ class DFDraw:
             # DFDraw.hist uses range= (matches matplotlib convention)
             # auto_title is handled at figure level (suptitle) in 2D facet mode,
             # not per-cell (cell titles are reserved for facet labels).
+            # PHASE_13_116_DF S2: as for vector profiles, the empty auto
+            # title is a hard off that survives vector forwarding; the
+            # Figure owns the title.
             _, _, stats_ij = sub_adf.hist(
                 inner_expr, ax=ax_ij,
                 range=effective_range,
-                auto_title=False,
+                auto_title='' if isinstance(y_expr, list) else False,
                 **plot_kwargs)
+            if isinstance(y_expr, list):
+                # The cell legends stay: the legend mode of the call decides
+                # (one Figure legend by default, composed from them).
+                ax_ij.set_title('')
+                for _label116 in tuple(ax_ij.texts):
+                    if getattr(_label116, '_is_auto_subtitle', False):
+                        _label116.remove()
             # range= sets bin range; also lock xlim for share_across_figures
             if _lock_x_range is not None and user_range is None and user_x_range is None:
                 ax_ij.set_xlim(_lock_x_range)
@@ -8115,6 +8256,7 @@ class DFDraw:
                             quantiles=None, quantile_mode='auto',
                             _nd98_group_display_name=None,
                             _nd98_group_is_binned=False,
+                            _outer_names=False,
                             **plot_kwargs):
         """2D row × col grid faceting. Phase 13.41.DF v1.6 §4.
         
@@ -8284,7 +8426,9 @@ class DFDraw:
             # expression/facet main line, but delegate selection/quantile
             # subtitle semantics to the shared helper.
             if isinstance(y_expr, list):
-                _auto_expr = f"[{','.join(map(str, y_expr))}] vs {x_expr}"
+                # PHASE_13_116_DF S2: a histogram vector has no x expression
+                _auto_expr = (f"[{','.join(map(str, y_expr))}] vs {x_expr}" if x_expr
+                              else f"[{','.join(map(str, y_expr))}]")
                 _auto_y = f"[{','.join(map(str, y_expr))}]"
             elif isinstance(y_expr, str) and y_expr and x_expr:
                 _auto_expr = f"{y_expr} vs {x_expr}"
@@ -8368,7 +8512,8 @@ class DFDraw:
         _layout_left = 0.10
         if facet_labels == 'outer' or shared_ylabel:
             _row_heading_texts, _layout_left = _fit_row_headings_before_layout(
-                fig, [row_display_values[i] if facet_labels == 'outer'
+                fig, [row_display_values[i]
+                      if facet_labels == 'outer' and not _outer_names
                       else f'{row_col}={row_display_values[i]}'
                       for i in range(len(row_values))],
                 shared_ylabel_text=(
@@ -8411,7 +8556,9 @@ class DFDraw:
                 pos = axes[0, j].get_position()
                 column_headings.append(fig.text(
                     (pos.x0 + pos.x1) / 2, pos.y1 + 0.012,
-                    col_display_values[j], ha='center', va='bottom', fontsize=10))
+                    (f'{col_col}={col_display_values[j]}' if _outer_names
+                     else col_display_values[j]),
+                    ha='center', va='bottom', fontsize=10))
                 # PHASE_13_114_DF: an outer column heading is fitted like a title.
                 _mark_automatic(column_headings[-1], role=f'column heading {j + 1}')
                 _r114 = fig.canvas.get_renderer()
@@ -8424,7 +8571,8 @@ class DFDraw:
             for i, value in enumerate(row_values):
                 pos = axes[i, 0].get_position()
                 # Leave a gutter between numeric y ticks and row headings.
-                text = (row_display_values[i] if facet_labels == 'outer'
+                text = (row_display_values[i]
+                        if facet_labels == 'outer' and not _outer_names
                         else f'{row_col}={row_display_values[i]}')
                 row_headings.append(fig.text(
                     pos.x0 - 0.04, (pos.y0 + pos.y1) / 2,
@@ -8951,7 +9099,14 @@ class DFDraw:
 
         # Handle figsize only when not faceting: a faceted Figure owns its
         # dimensions and creates all Axes inside the facet coordinator.
-        if figsize is not None and ax is None and facet_by is None:
+        # PHASE_13_116_DF D116-05: a histogram normalize= request builds its
+        # own two-panel Figure too; pre-creating an Axes here made it refuse
+        # ("ax= is not supported") and left an empty Figure open.  Its
+        # figsize is forwarded to hist() below instead.  (A profile
+        # normalize= embeds into the pre-created Axes, as before.)
+        _hist_normalize_figure = normalize is not None and type != 'profile'
+        if (figsize is not None and ax is None and facet_by is None
+                and not _hist_normalize_figure):
             import matplotlib.pyplot as plt
             fig, ax = plt.subplots(figsize=figsize)
 
@@ -9135,6 +9290,9 @@ class DFDraw:
                 normalize is not None or facet_by == "vector"
                 or (isinstance(facet_by, str) and facet_by not in
                     ('vector', 'group_by', 'quantiles'))
+                # PHASE_13_116_DF S2 (D116-03): several histograms in every
+                # cell of a grid of ordinary facet columns.
+                or isinstance(facet_by, (list, tuple))
                 or kwargs.get('quantiles') is not None
                 or kwargs.get('weighted_quantile_method') is not None
                 or kwargs.get('quantile_text') is not None
@@ -9160,7 +9318,8 @@ class DFDraw:
                     delta_facet=delta_facet,
                     normalize=normalize, normalize_layout=normalize_layout,
                     nan_policy=nan_policy,
-                    **({'figsize': figsize} if facet_by is not None
+                    **({'figsize': figsize}
+                       if (facet_by is not None or _hist_normalize_figure)
                        and figsize is not None else {}),
                     **kwargs
                 )
@@ -9428,6 +9587,12 @@ class DFDraw:
             {'figsize': figsize}
             if (facet_by is not None or facet) and figsize is not None else {}
         )
+        # PHASE_13_116_DF D116-05: hist() builds the normalize= Figure itself.
+        _scalar_hist_size = (
+            {'figsize': figsize}
+            if (facet_by is not None or facet or _hist_normalize_figure)
+            and figsize is not None else {}
+        )
         if type == "hist":
             return self.hist(
                 expr, selection=selection, bins=bins, stats=stats,
@@ -9461,7 +9626,7 @@ class DFDraw:
                 # Do NOT forward them here until that API collision is resolved.
                 # NOTE: time_format, cumulative are NOT in draw() signature;
                 # they reach hist() via **kwargs naturally. central also via **kwargs.
-                **_scalar_facet_size,
+                **_scalar_hist_size,
                 **kwargs
             )
         elif type == "scatter":
@@ -10056,8 +10221,34 @@ class DFDraw:
         # each ONE ordinary column facet.  The existing faceting coordinator
         # owns the Figure and the existing vector histogram engine owns each
         # overlaid branch: no histogram estimator or statistics schema change.
-        if (_y_is_vector and isinstance(facet_by, str)
-                and facet_by not in ('vector', 'group_by', 'quantiles')):
+        # PHASE_13_116_DF S2 (D116-03, Architect decisions 7 and 8): the same
+        # composition on a grid of TWO ordinary facet columns, through the
+        # existing N-D facet coordinator.  One set of bin edges for the whole
+        # Figure; the existing histogram arithmetic in every cell.
+        _grid_116 = (_y_is_vector and isinstance(facet_by, (list, tuple)))
+        if _grid_116:
+            _facet_cols_116 = list(facet_by)
+            if len(_facet_cols_116) != 2 or any(
+                    not isinstance(c, str)
+                    or c in ('vector', 'group_by', 'quantiles')
+                    for c in _facet_cols_116):
+                raise NotImplementedError(
+                    'hist expression-vector × facet_by list supports exactly '
+                    'two ordinary facet columns (PHASE_13_116); got '
+                    f'facet_by={facet_by!r}')
+            for _name116, _value116 in (
+                    ('cumulative', cumulative), ('fit', fit),
+                    ('summary_fit', summary_fit),
+                    ('stacked', kwargs.get('stacked'))):
+                # quantiles= (PHASE_13_107 markers) stays allowed: one
+                # marker per drawn curve in every cell, as on one facet.
+                if _value116:
+                    raise NotImplementedError(
+                        f'hist expression-vector × two facet columns with '
+                        f'{_name116}= is not supported (PHASE_13_116 S2)')
+        if (_y_is_vector and (_grid_116 or (
+                isinstance(facet_by, str)
+                and facet_by not in ('vector', 'group_by', 'quantiles')))):
             if facet:
                 raise ValueError('facet=True cannot combine with ordinary '
                                  'histogram vector facet_by=')
@@ -10091,20 +10282,32 @@ class DFDraw:
                     'identities; duplicate expressions would collide')
             df_for_facet = self._apply_selection(self.df, selection)
             df_for_facet = self._apply_sampling(df_for_facet, sample)
-            if facet_by not in df_for_facet.columns:
-                raise ValueError(
-                    f'hist vector ordinary facet column {facet_by!r} '
-                    'does not exist')
-            _facet_ids = [str(v) for v in
-                          pd.unique(df_for_facet[facet_by].dropna())]
-            if len(set(_facet_ids)) != len(_facet_ids):
-                raise ValueError(
-                    'hist vector ordinary facet values have duplicate string '
-                    'identities; per-facet statistics would collide')
+            for _col116 in (_facet_cols_116 if _grid_116 else [facet_by]):
+                if _col116 not in df_for_facet.columns:
+                    raise ValueError(
+                        f'hist vector ordinary facet column {_col116!r} '
+                        'does not exist')
+                _facet_ids = [str(v) for v in
+                              pd.unique(df_for_facet[_col116].dropna())]
+                if len(set(_facet_ids)) != len(_facet_ids):
+                    raise ValueError(
+                        'hist vector ordinary facet values have duplicate string '
+                        'identities; per-facet statistics would collide')
             for item in y_expr:
                 if item not in df_for_facet.columns:
                     df_for_facet = df_for_facet.assign(**{
                         item: self._eval_column(item, df=df_for_facet)})
+            if _grid_116 and _hist_legend_spec is None:
+                # As on the vector profile grid: one Figure legend names the
+                # expressions (the cells carry no legend of their own).
+                _hist_legend_spec = _normalize_legend_spec('shared', None)
+            if _grid_116 and not (bins is not None and not np.isscalar(bins)):
+                # One set of bin edges for the whole Figure (decision 8):
+                # an explicit range is kept; otherwise the range of all
+                # selected finite values of all expressions in all cells,
+                # by the same owner and style as every histogram range.
+                range = self._resolve_profile_normalize_shared_range(
+                    df_for_facet, list(y_expr), range)
             fig, axes, stats_dict = self._dispatch_faceted_render(
                 df=df_for_facet, x_expr=None, y_expr=y_expr,
                 facet_by=facet_by, plot_kind='hist',
@@ -10127,6 +10330,9 @@ class DFDraw:
                 time_format=time_format, cumulative=cumulative,
                 fit=fit, fit_textbox_kwargs=fit_textbox_kwargs,
                 summary_fit=summary_fit, **kwargs)
+            if _grid_116:
+                stats_dict = _grid_stats_per_expression(
+                    stats_dict, list(y_expr), _facet_cols_116)
             if save:
                 fig.savefig(save, dpi=get_style_value('figure.dpi', 100),
                             bbox_inches='tight')

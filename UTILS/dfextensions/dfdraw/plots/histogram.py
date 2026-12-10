@@ -676,6 +676,30 @@ def draw_hist(
             # Pre-FIX1 behavior: synthesize uniform 1/n weights.
             _hist_weights = np.ones_like(x_data) / len(x_data) if len(x_data) > 0 else None
 
+    # PHASE_13_116_DF D116-08: hist_norm= normalizes each group; without
+    # group_by the curve is its one group, with the per-group formula of
+    # _group_weights.  Before, it was silently ignored (raw counts).
+    _curve_hist_norm = None
+    if hist_norm is not None and not (group_by is not None and group_by in df.columns):
+        if hist_norm not in ("probability", "density"):
+            raise ValueError(
+                f"hist_norm must be None, 'probability', or 'density'; "
+                f"got {hist_norm!r}")
+        if norm is not None:
+            raise ValueError(
+                f"hist_norm={hist_norm!r} and norm={norm!r} are both set for one "
+                "curve; use one of them (hist_norm normalizes each group, "
+                "norm the whole histogram)")
+        if w_data is not None:
+            raise NotImplementedError(
+                "hist_norm= combined with weights= is not supported; use "
+                "norm='probability' or norm='density' with weights=")
+        if len(x_data) > 0:
+            _hist_weights = _group_weights(
+                x_data, np.histogram_bin_edges(x_data, bins=bins, range=_used_range),
+                hist_norm)
+        _curve_hist_norm = hist_norm
+
     # Phase 13.30.DF: Validate Class-2 column-reference parameters.
     # Catches BUG_ADF_GroupBy_Expression_Materialization (silent fallthrough below).
     from ..drawer import DFDraw as _DFDraw
@@ -792,9 +816,15 @@ def draw_hist(
             stats_dict["hist_quantiles"] = _group_quantile_records
     else:
         # Single histogram
+        # PHASE_13_116_DF D116-04: an unfilled step outline IS the curve; it
+        # takes the curve colour (as on the grouped path, PHASE_13_37
+        # BUG-014), unless the caller passed edgecolor= explicitly.  Before,
+        # every step outline got the style edge colour (black).
+        _single_edge = ({} if histtype == 'step' and _ud_user_edgecolor is None
+                        else {'edgecolor': edgecolor})
         _hist_artists = ax.hist(
             x_data, bins=bins, range=_used_range, density=density, weights=_hist_weights,
-            color=color, alpha=alpha, histtype=histtype, edgecolor=edgecolor,
+            color=color, alpha=alpha, histtype=histtype, **_single_edge,
             linewidth=linewidth, label=label,
             # Phase 13.40.DF: cumulative histogram (explicit forward — call site 1/4)
             cumulative=cumulative,
@@ -1010,7 +1040,7 @@ def draw_hist(
     # on the grouped path hist_norm wins over norm (it said "Count" for
     # grouped hist_norm='density').
     _drawn_norm = norm
-    if group_by is not None and hist_norm is not None:
+    if (group_by is not None and hist_norm is not None) or _curve_hist_norm is not None:
         _drawn_norm = hist_norm
     if ylabel:
         ax.set_ylabel(ylabel)

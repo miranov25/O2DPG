@@ -346,8 +346,11 @@ def test_R12_existing_one_dimensional_profile_vector_facet_still_works():
     assert fig is np.asarray(axes).flat[0].figure
 
 
-@pytest.mark.parametrize("kind,expr", [("hist", "[y0,y1]"),
-                                       ("scatter", VECTOR)])
+# PHASE_13_116_DF S2 (D116-03, Architect-approved): the hist case is no
+# longer refused; a histogram vector on two ordinary facet columns draws one
+# grid (tests: test_phase_13_116_s0_vector_hist_facet_red.py::test_RED_D03_*
+# and ::test_S2_D03_*).  The scatter case keeps its refusal.
+@pytest.mark.parametrize("kind,expr", [("scatter", VECTOR)])
 def test_R13_neighbor_hist_scatter_nd_vector_still_refuse_loudly(kind, expr):
     df = _categorical_data()
     with pytest.raises(NotImplementedError, match="expression-vector.*facet"):
