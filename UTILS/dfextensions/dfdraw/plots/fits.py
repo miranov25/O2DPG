@@ -26,6 +26,7 @@ Composition (standard dfdraw vector convention per Phase 13.16):
 
 from typing import Union, Callable, Tuple, Optional, List, Dict, Any
 import inspect
+import numbers
 import warnings
 
 import numpy as np
@@ -333,6 +334,39 @@ def normalize_fit_spec(fit, n_curves: int) -> List[List[Dict]]:
     )
 
 
+def _read_one_pass_values(spec: Dict) -> Dict:
+    """Copy of a fit dict in which a one-pass iterator given as 'initial'
+    (or as 'kwargs' pairs) is read once into a list (dict).
+
+    PHASE_13_118_DF S1r (re-review finding C118-S1-RR-01): the check and
+    the fit then both use the copy, and several curves or facet cells can
+    share it.  The caller's dict is not changed.  Sized values (list,
+    tuple, array, dict) are kept as they are.
+    """
+    out = dict(spec)
+    for _key in ('initial', 'kwargs'):
+        _val = out.get(_key)
+        if (_val is not None and not isinstance(_val, (str, bytes, dict))
+                and not hasattr(_val, '__len__') and np.iterable(_val)):
+            out[_key] = list(_val) if _key == 'initial' else dict(_val)
+    return out
+
+
+def read_one_pass_fit_values(fit):
+    """The ``fit=`` argument with every one-pass value read once.
+
+    Same form as the input (str, callable, dict or list); only dicts are
+    copied.  A caller that passes one ``fit=`` to several draws (one per
+    facet cell) calls this first, so every cell gets the same values.
+    """
+    if isinstance(fit, dict):
+        return _read_one_pass_values(fit)
+    if isinstance(fit, list):
+        return [_read_one_pass_values(f) if isinstance(f, dict) else f
+                for f in fit]
+    return fit
+
+
 def _normalize_one_fit(spec) -> Dict:
     """Convert one of {str, callable, dict} to a canonical fit dict."""
     if isinstance(spec, str):
@@ -365,7 +399,7 @@ def _normalize_one_fit(spec) -> Dict:
                 f"[dfdraw.fits] fit dict missing required 'fun' key. "
                 f"Fix: add 'fun': '<name>' or 'fun': <callable>."
             )
-        return dict(spec)
+        return _read_one_pass_values(spec)
     if callable(spec):
         return {'fun': spec}
     raise ValueError(
@@ -392,7 +426,8 @@ def check_fit_dict(fit_dict: Dict) -> None:
     ValueError
         ``'fun'`` is neither a registered name nor a callable; ``'initial'``
         is not a sequence of numbers; ``'range'`` is not two numbers;
-        ``'kwargs'`` is not a dict.
+        ``'kwargs'`` is not a dict or a list of (name, value) pairs.
+        No value is consumed: a one-pass iterator stays usable.
     """
     fun_spec = fit_dict.get('fun')
     if isinstance(fun_spec, str):
@@ -409,38 +444,62 @@ def check_fit_dict(fit_dict: Dict) -> None:
             f"{type(fun_spec).__name__}."
         )
 
+    # The checks never consume their value (re-review finding
+    # C118-S1-RR-01): a one-pass iterator without len() is only checked
+    # for being iterable; normalize_fit_spec has already read it into a
+    # list for every normal caller.
     initial = fit_dict.get('initial')
     if initial is not None:
         try:
-            if isinstance(initial, (str, bytes)) or not np.iterable(initial):
+            if (isinstance(initial, (str, bytes, dict))
+                    or not np.iterable(initial)):
                 raise TypeError
-            np.asarray(list(initial), dtype=float)
+            if hasattr(initial, '__len__'):
+                np.asarray(list(initial), dtype=float)
         except (TypeError, ValueError):
             raise ValueError(
                 f"[dfdraw.fits] 'initial' (or 'p0') must be a sequence of "
                 f"numbers, one per fit parameter; got {initial!r}."
             ) from None
 
+    # 'range' is read by dispatch_fit as range[0], range[1] and compared
+    # with float data: two real numbers, indexable (re-review RR-2).
     fit_range = fit_dict.get('range')
     if fit_range is not None:
         try:
-            if isinstance(fit_range, (str, bytes)) or not np.iterable(fit_range):
+            if (isinstance(fit_range, (str, bytes))
+                    or not hasattr(fit_range, '__len__')
+                    or not hasattr(fit_range, '__getitem__')
+                    or len(fit_range) != 2):
                 raise TypeError
-            _lo_hi = list(fit_range)
-            if len(_lo_hi) != 2:
-                raise TypeError
-            float(_lo_hi[0]), float(_lo_hi[1])
-        except (TypeError, ValueError):
+            for _end in (fit_range[0], fit_range[1]):
+                if not isinstance(_end, (numbers.Real, np.number)):
+                    raise TypeError
+        except (TypeError, ValueError, KeyError, IndexError):
             raise ValueError(
                 f"[dfdraw.fits] 'range' must be two numbers (low, high); "
                 f"got {fit_range!r}."
             ) from None
 
+    # 'kwargs': anything dict() accepts, as dispatch_fit has always read it
+    # (a dict, or a list of (name, value) pairs; re-review C118-S1-RR-02).
     cf_kwargs = fit_dict.get('kwargs')
-    if cf_kwargs is not None and not isinstance(cf_kwargs, dict):
+    if (cf_kwargs is not None and not isinstance(cf_kwargs, dict)
+            and hasattr(cf_kwargs, '__len__')):
+        try:
+            dict(cf_kwargs)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"[dfdraw.fits] 'kwargs' must be a dict of scipy curve_fit "
+                f"options (or a list of (name, value) pairs); got "
+                f"{cf_kwargs!r}."
+            ) from None
+    elif cf_kwargs is not None and not isinstance(cf_kwargs, dict) \
+            and not np.iterable(cf_kwargs):
         raise ValueError(
             f"[dfdraw.fits] 'kwargs' must be a dict of scipy curve_fit "
-            f"options; got {type(cf_kwargs).__name__}."
+            f"options (or a list of (name, value) pairs); got "
+            f"{type(cf_kwargs).__name__}."
         )
 
 

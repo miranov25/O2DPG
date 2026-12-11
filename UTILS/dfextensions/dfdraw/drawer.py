@@ -12942,7 +12942,10 @@ class DFDraw:
         # C02): the checks are the fitter's and the text box's own,
         # check_fit_dict and check_fit_textbox_kwargs, not a copy.
         if kw.get('fit') is not None:
-            from .plots.fits import validate_fit_spec
+            from .plots.fits import validate_fit_spec, read_one_pass_fit_values
+            # S1r (re-review C118-S1-RR-01): read a one-pass 'initial' once,
+            # so the check and every cell use the same values.
+            kw['fit'] = read_one_pass_fit_values(kw['fit'])
             validate_fit_spec(kw['fit'], 1)
         if kw.get('fit_textbox_kwargs') is not None:
             from .plots._fit_render import check_fit_textbox_kwargs

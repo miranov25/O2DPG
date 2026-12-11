@@ -248,18 +248,23 @@ def check_fit_textbox_kwargs(textbox_kwargs) -> None:
                 f"[fit_textbox_kwargs] unknown sub-key {_k!r}. "
                 f"Fix: choose from {sorted(FIT_TEXTBOX_SUB_KEYS)}."
             )
-    _v = textbox_kwargs.get('value_format')
-    if _v is not None and not isinstance(_v, str):
-        raise ValueError(
-            f"[fit_textbox_kwargs] value_format must be a format-spec "
-            f"string (e.g. '.4g'), got {_v!r}."
-        )
-    _v = textbox_kwargs.get('error_format')
-    if _v is not None and not isinstance(_v, str):
-        raise ValueError(
-            f"[fit_textbox_kwargs] error_format must be a format-spec "
-            f"string (e.g. '.2g'), got {_v!r}."
-        )
+    # PHASE_13_118_DF S1r (re-review RR-2): a string that is not a number
+    # format (e.g. 'zz') is refused here, not inside the first panel.
+    for _name, _example in (('value_format', '.4g'), ('error_format', '.2g')):
+        _v = textbox_kwargs.get(_name)
+        if _v is None:
+            continue
+        _ok = isinstance(_v, str)
+        if _ok:
+            try:
+                format(1.0, _v)
+            except (ValueError, TypeError):
+                _ok = False
+        if not _ok:
+            raise ValueError(
+                f"[fit_textbox_kwargs] {_name} must be a format-spec "
+                f"string (e.g. '{_example}'), got {_v!r}."
+            )
     _v = textbox_kwargs.get('precision_mode')
     if _v is not None and _v not in ('physics', 'uniform'):
         raise ValueError(
@@ -293,6 +298,13 @@ def check_fit_textbox_kwargs(textbox_kwargs) -> None:
         )
     _v = textbox_kwargs.get('show_fields')
     if _v is not None:
+        # PHASE_13_118_DF S1r (re-review RR-4): a list of names, not a
+        # single value.
+        if isinstance(_v, (str, bytes, dict)) or not np.iterable(_v):
+            raise ValueError(
+                f"[fit_textbox_kwargs] show_fields must be a list of field "
+                f"names, got {_v!r}. Fix: e.g. show_fields=['slope', 'chi2']."
+            )
         for _f in _v:
             if _f not in FIT_TEXTBOX_SHOW_FIELDS:
                 raise ValueError(

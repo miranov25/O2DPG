@@ -21,7 +21,10 @@ unfaceted overlay dropped it silently, and the faceted overlay refused it.
 
 ``test_RED_*`` fail on the PHASE_13_116 end commit ``a4bda887``;
 ``test_CTL_*`` pass before and after.  F15-F19 were added in v0.2 for the
-S1 PRECOMMIT review findings (see their comment block).
+S1 PRECOMMIT review findings, F20-F23 in S1r for the re-review findings
+(see their comment blocks).  Against S1 code v0.2 (commit b7dd00c0)
+F20, F21[iterator], F22 and four of the five F23 cases fail; F21[tuple],
+F21[array] and F23[kwargs-not-pairs] are controls that pass there too.
 """
 import copy
 
@@ -311,6 +314,83 @@ def test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs(pair):
     sizes = [t.get_fontsize() for t in fig.axes[0].texts
              if t.get_text().startswith('pol1')]
     assert sizes == [6], (pair, sizes)
+
+
+# --------------------------------------------------------------------------
+# S1r: re-review findings on S1 code v0.2 (consolidated re-review summary
+# GPT38, 2026-12-11).  RR-01: the v0.2 check read a one-pass iterator given
+# as 'initial', so the fit itself got nothing and reported 'failed'.
+# RR-02: 'kwargs' as a list of (name, value) pairs worked before v0.2 and
+# must keep working.  RR-2/RR-4 (Opus48_3): a few malformed values still
+# failed inside the first panel or with a bare TypeError.
+# --------------------------------------------------------------------------
+_LINE = pd.DataFrame({'x': np.linspace(0, 1, 400)})
+_LINE['y'] = 0.8 + 1.6 * _LINE['x']
+
+
+def test_RED_F20_initial_as_iterator_fits_like_a_list():
+    """The exact call of re-review finding RR-01 (standalone profile)."""
+    it = DFDraw(_LINE).draw('y:x', type='profile', bins=12,
+                            fit={'fun': 'pol1', 'initial': iter([1.5, 0.9])})[2]
+    plt.close('all')
+    ls = DFDraw(_LINE).draw('y:x', type='profile', bins=12,
+                            fit={'fun': 'pol1', 'initial': [1.5, 0.9]})[2]
+    a, b = _first_fit(it['fit']), _first_fit(ls['fit'])
+    assert a['fit_status'] == b['fit_status'] == 'ok'
+    np.testing.assert_array_equal(a['params'], b['params'])
+    # the profile points are bin means of the line: close to (1.6, 0.8)
+    np.testing.assert_allclose(a['params'], [1.6, 0.8], rtol=2e-3)
+
+
+@pytest.mark.parametrize('form', ['iterator', 'tuple', 'array'])
+def test_RED_F21_initial_forms_on_the_faceted_overlay(form):
+    """Every cell gets the same start values, whatever their form; the
+    caller's dict is not changed."""
+    make = {'iterator': lambda: iter([2.0, 0.5]), 'tuple': lambda: (2.0, 0.5),
+            'array': lambda: np.array([2.0, 0.5])}[form]
+    spec = {'fun': 'pol1', 'initial': make()}
+    kept = spec['initial']
+    got = DFDraw(DF).draw('y:x', **{**CALL_A, 'fit': spec})[2]
+    plt.close('all')
+    assert spec['initial'] is kept
+    ref = DFDraw(DF).draw('y:x', **{**CALL_A, 'fit': {'fun': 'pol1', 'initial': [2.0, 0.5]}})[2]
+    checked = 0
+    for key, cell in got['per_group'].items():
+        a = _first_fit(cell['layers'][1].get('fit'))
+        b = _first_fit(ref['per_group'][key]['layers'][1].get('fit'))
+        assert (a is None) == (b is None)
+        if a is not None and b['fit_status'] == 'ok':
+            assert a['fit_status'] == 'ok', key
+            np.testing.assert_array_equal(a['params'], b['params'])
+            checked += 1
+    assert checked >= 7
+
+
+def test_RED_F22_kwargs_as_pairs_still_accepted():
+    """RR-02: what dict() accepts, as before v0.2."""
+    pairs = DFDraw(_LINE).draw('y:x', type='profile', bins=12,
+                               fit={'fun': 'pol1', 'kwargs': [('maxfev', 5000)]})[2]
+    plt.close('all')
+    as_dict = DFDraw(_LINE).draw('y:x', type='profile', bins=12,
+                                 fit={'fun': 'pol1', 'kwargs': {'maxfev': 5000}})[2]
+    a, b = _first_fit(pairs['fit']), _first_fit(as_dict['fit'])
+    assert a['fit_status'] == b['fit_status'] == 'ok'
+    np.testing.assert_array_equal(a['params'], b['params'])
+
+
+@pytest.mark.parametrize('extra, pattern', [
+    (dict(fit={'fun': 'pol1', 'range': {0.2, 0.8}}), r'\[dfdraw\.fits\]'),
+    (dict(fit={'fun': 'pol1', 'range': ('0.2', '0.8')}), r'\[dfdraw\.fits\]'),
+    (dict(fit={'fun': 'pol1', 'kwargs': [1, 2]}), r'\[dfdraw\.fits\]'),
+    (dict(fit_textbox_kwargs={'value_format': 'zz'}), r'\[fit_textbox_kwargs\]'),
+    (dict(fit_textbox_kwargs={'show_fields': 5}), r'\[fit_textbox_kwargs\]'),
+], ids=['range-set', 'range-strings', 'kwargs-not-pairs', 'value-format-zz',
+        'show-fields-int'])
+def test_RED_F23_more_malformed_values_refused_before_any_figure(extra, pattern):
+    before = len(plt.get_fignums())
+    with pytest.raises(ValueError, match=pattern):
+        DFDraw(DF).draw('y:x', **{**CALL_A, **extra})
+    assert len(plt.get_fignums()) == before
 
 
 # --------------------------------------------------------------------------

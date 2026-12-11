@@ -2310,4 +2310,15 @@ TEST_LAYERS = {
     'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hexbin+profile]': 'visual_primitive',
     'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hist2d+scatter]': 'visual_primitive',
     'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hexbin+scatter]': 'visual_primitive',
+    # PHASE_13_118_DF S1r: re-review findings RR-01, RR-02, RR-2, RR-4
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F20_initial_as_iterator_fits_like_a_list': 'invariance',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[iterator]': 'invariance',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[tuple]': 'invariance',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[array]': 'invariance',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F22_kwargs_as_pairs_still_accepted': 'invariance',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[range-set]': 'visual_primitive',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[range-strings]': 'visual_primitive',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[kwargs-not-pairs]': 'visual_primitive',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[value-format-zz]': 'visual_primitive',
+    'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[show-fields-int]': 'visual_primitive',
 }

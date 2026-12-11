@@ -4375,7 +4375,7 @@ FEATURES = [
     },
     {
         "id": "OVERLAY.faceted_profile_fit",
-        "name": "a faceted hist2d+profile overlay (1 facet column) accepts fit= and fit_textbox_kwargs=: the fit belongs to the profile layer only and is made per cell by the existing profile fitter on the drawn profile points, with the same params, errors and status as a standalone faceted profile on the same rows; each cell records the profile X binning its fit used (profile_bins, profile_bin_edges; only when a fit is asked for); the density layer is unchanged; a malformed fit spec or fit_textbox_kwargs value is refused before any Figure by the fitter's and the text box's own checks (check_fit_dict, check_fit_textbox_kwargs); every unfaceted overlay pair forwards fit_textbox_kwargs instead of dropping it; summary_fit=, two facet columns, weights= and other layer pairs stay refused (PHASE_13_118_DF S1, BUG_DFDRAW_20261210_FacetedOverlayFitAndComposition)",
+        "name": "a faceted hist2d+profile overlay (1 facet column) accepts fit= and fit_textbox_kwargs=: the fit belongs to the profile layer only and is made per cell by the existing profile fitter on the drawn profile points, with the same params, errors and status as a standalone faceted profile on the same rows; each cell records the profile X binning its fit used (profile_bins, profile_bin_edges; only when a fit is asked for); the density layer is unchanged; a malformed fit spec or fit_textbox_kwargs value is refused before any Figure by the fitter's and the text box's own checks (check_fit_dict, check_fit_textbox_kwargs); every unfaceted overlay pair forwards fit_textbox_kwargs instead of dropping it; a one-pass iterator given as initial is read once and used by every cell, and kwargs as (name, value) pairs keeps working (S1r); summary_fit=, two facet columns, weights= and other layer pairs stay refused (PHASE_13_118_DF S1, BUG_DFDRAW_20261210_FacetedOverlayFitAndComposition)",
         "category": "OVERLAY",
         "tests": [
             'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F01_call_A_draws_a_fit_in_every_populated_cell',
@@ -4419,6 +4419,16 @@ FEATURES = [
             'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hexbin+profile]',
             'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hist2d+scatter]',
             'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F19_unfaceted_overlay_pairs_apply_fit_textbox_kwargs[hexbin+scatter]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F20_initial_as_iterator_fits_like_a_list',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[iterator]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[tuple]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F21_initial_forms_on_the_faceted_overlay[array]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F22_kwargs_as_pairs_still_accepted',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[range-set]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[range-strings]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[kwargs-not-pairs]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[value-format-zz]',
+            'test_phase_13_118_s1_faceted_overlay_fit.py::test_RED_F23_more_malformed_values_refused_before_any_figure[show-fields-int]',
         ],
     },
 ]
