@@ -618,6 +618,17 @@ def draw_profile(
     stats_dict.update(_sanitize_stats)
     stats_dict["autorange_used"] = _used_xrange
     stats_dict["autorange_strategy"] = _autorange_strategy
+    # PHASE_13_118_DF S1 (review condition C-4): a fit runs on the profile
+    # points, so its result depends on the X binning of the profile.  Record
+    # that binning (count and edges) next to the fit.  Only when a fit is
+    # asked for, so the statistics of every other profile stay as they were.
+    if fit is not None:
+        stats_dict["profile_bins"] = int(bins)
+        try:
+            stats_dict["profile_bin_edges"] = np.linspace(
+                float(_used_xrange[0]), float(_used_xrange[1]), int(bins) + 1)
+        except (TypeError, ValueError):
+            stats_dict["profile_bin_edges"] = None
     
     # Phase 13.12.DF F3: Auto-bin float group_by column
     group_col = group_by

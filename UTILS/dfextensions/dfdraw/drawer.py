@@ -9573,6 +9573,11 @@ class DFDraw:
             if title is not None: _overlay_kw_in.setdefault('title', title)
             if fit is not None: _overlay_kw_in.setdefault('fit', fit)
             if summary_fit is not None: _overlay_kw_in.setdefault('summary_fit', summary_fit)
+            # PHASE_13_118_DF S1: fit_textbox_kwargs is a named draw()
+            # parameter owned by the profile layer.  Before, the string-form
+            # overlay dropped it silently (unfaceted) or refused it (faceted).
+            if fit_textbox_kwargs is not None:
+                _overlay_kw_in.setdefault('fit_textbox_kwargs', fit_textbox_kwargs)
             if group_by is not None: _overlay_kw_in.setdefault('group_by', group_by)
             # v1.5.1 P1-B (GPT panel finding): the prior splice missed
             # selection_vector and weights_vector — both declared in
@@ -9615,7 +9620,6 @@ class DFDraw:
                     ('selection_categorical', bool(selection_categorical)),
                     ('weights_categorical', bool(weights_categorical)),
                     ('vector_compose', vector_compose != 'inner'),
-                    ('fit_textbox_kwargs', fit_textbox_kwargs is not None),
                 ) if given]
                 return self._faceted_overlay(
                     expr, type,
@@ -12807,6 +12811,11 @@ class DFDraw:
         # PHASE_13_108: explicit quantile drawing switch of the profile layer
         # ('auto', 'discrete' lines, 'band', 'nested_band'); presentation only.
         'quantile_mode',
+        # PHASE_13_118_DF S1 (Architect decisions A2/A4, 2026-12-10): the fit
+        # of the profile layer, by the existing profile fitter on the
+        # profile points of each cell, and its text box styling.  The
+        # density layer never owns fit= (_OVERLAY_GUARD_PARAMS).
+        'fit', 'fit_textbox_kwargs',
     ) + _FACETED_OVERLAY_FIGURE_KEYS)
 
     def _faceted_overlay(self, expr, type_str, *, facet_by, facet_by_bins,
@@ -12841,6 +12850,12 @@ class DFDraw:
           ``_FACETED_OVERLAY_ALLOWED`` are accepted.  ``bins=`` sets the
           density bins only; the profile keeps its default X binning (the
           existing overlay routing of a keyword both layers accept).
+        * ``fit=`` and ``fit_textbox_kwargs=`` (PHASE_13_118_DF S1) go to
+          the profile layer only: each cell is fitted by the existing
+          profile fitter on its drawn profile points, so the result equals a
+          standalone faceted profile on the same rows; it is stored in
+          ``per_group[label]['layers'][1]['fit']``.  A malformed fit spec
+          or ``fit_textbox_kwargs`` value is refused before any Figure.
 
         Refused, before any Figure is created: other type pairs
         (``ValueError``, as before PHASE_13_106); ``weights=`` (with
@@ -12848,7 +12863,8 @@ class DFDraw:
         would stay unweighted while the profile is weighted); every other
         keyword not in the accepted list, including ``selection_vector``,
         ``weights_vector`` and their label/categorical options, ``group_by``,
-        ``same``, ``normalize``, ``fit``, ``range`` and ``nan_policy``;
+        ``same``, ``normalize``, ``summary_fit``, ``range`` and
+        ``nan_policy``;
         channel facets (``'vector'``, ``'group_by'``,
         ``'quantiles'``); more than one facet column; vector expressions;
         ``ax=``; and non-default ``share_x``/``share_y``/
@@ -12919,6 +12935,18 @@ class DFDraw:
                 "faceted overlay (PHASE_13_106) does not support "
                 + ", ".join(f"{k}=" for k in refused)
                 + "; accepted keywords: " + ", ".join(accepted))
+        # PHASE_13_118_DF S1: a fit specification or text box option the
+        # profile layer would reject is refused here, before any Figure
+        # exists, with the owner's own message (inside the first cell it
+        # would leave an empty Figure behind).  v0.2 (review findings C01,
+        # C02): the checks are the fitter's and the text box's own,
+        # check_fit_dict and check_fit_textbox_kwargs, not a copy.
+        if kw.get('fit') is not None:
+            from .plots.fits import validate_fit_spec
+            validate_fit_spec(kw['fit'], 1)
+        if kw.get('fit_textbox_kwargs') is not None:
+            from .plots._fit_render import check_fit_textbox_kwargs
+            check_fit_textbox_kwargs(kw['fit_textbox_kwargs'])
         # PHASE_13_108: check the quantile drawing switch before any Figure
         # exists (the profile owner would only reject it inside the first
         # cell).  Same values and message as plots/profile.py.

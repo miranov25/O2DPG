@@ -42,7 +42,7 @@ def _style_get(key: str, default):
 # Canonical Python identifiers in plots/fits.py (slope, intercept, amplitude,
 # center, sigma, decay) are UNCHANGED. This map is consulted ONLY at render
 # time to produce shorter / mathtext display names in fit textboxes and
-# summary_fit tables. The _valid_fields whitelist (below at ~line 190) still
+# summary_fit tables. The FIT_TEXTBOX_SHOW_FIELDS whitelist (below) still
 # accepts canonical names, so users pass show_fields=['slope','chi2'] etc. by
 # canonical name; the renderer alone does the display swap.
 #
@@ -213,6 +213,94 @@ _POSITION_COORDS = {
 }
 
 
+# PHASE_13_118_DF S1 v0.2 (review finding C02): the accepted sub-keys of
+# fit_textbox_kwargs and their value rules, in one place.  render_fit_textbox
+# calls check_fit_textbox_kwargs; a facet route calls it before any Figure.
+FIT_TEXTBOX_SUB_KEYS = frozenset({
+    'fontsize', 'format', 'show_fields',
+    # Phase 13.50 step 3 — fit-rendering overhaul extensions
+    'rename_params', 'value_format', 'error_format', 'precision_mode',
+})
+FIT_TEXTBOX_SHOW_FIELDS = frozenset({
+    'amplitude', 'center', 'sigma', 'slope', 'intercept',
+    'chi2', 'ndf', 'redchi', 'fit_name', 'x_range',
+})
+
+
+def check_fit_textbox_kwargs(textbox_kwargs) -> None:
+    """Check ``fit_textbox_kwargs`` without drawing anything.
+
+    Raises ``ValueError`` with a ``[fit_textbox_kwargs]`` message for a value
+    that is not a dict, an unknown sub-key, or a sub-key value of the wrong
+    type.  ``None`` and ``{}`` are accepted.
+    """
+    if textbox_kwargs is None:
+        return
+    if not isinstance(textbox_kwargs, dict):
+        raise ValueError(
+            f"[fit_textbox_kwargs] must be a dict of text box options; got "
+            f"{type(textbox_kwargs).__name__}. Fix: e.g. "
+            f"fit_textbox_kwargs={{'fontsize': 6}}."
+        )
+    for _k in textbox_kwargs:
+        if _k not in FIT_TEXTBOX_SUB_KEYS:
+            raise ValueError(
+                f"[fit_textbox_kwargs] unknown sub-key {_k!r}. "
+                f"Fix: choose from {sorted(FIT_TEXTBOX_SUB_KEYS)}."
+            )
+    _v = textbox_kwargs.get('value_format')
+    if _v is not None and not isinstance(_v, str):
+        raise ValueError(
+            f"[fit_textbox_kwargs] value_format must be a format-spec "
+            f"string (e.g. '.4g'), got {_v!r}."
+        )
+    _v = textbox_kwargs.get('error_format')
+    if _v is not None and not isinstance(_v, str):
+        raise ValueError(
+            f"[fit_textbox_kwargs] error_format must be a format-spec "
+            f"string (e.g. '.2g'), got {_v!r}."
+        )
+    _v = textbox_kwargs.get('precision_mode')
+    if _v is not None and _v not in ('physics', 'uniform'):
+        raise ValueError(
+            f"[fit_textbox_kwargs] precision_mode must be "
+            f"'physics'|'uniform'|None, got {_v!r}."
+        )
+    _v = textbox_kwargs.get('rename_params')
+    if _v is not None:
+        if not isinstance(_v, dict):
+            raise ValueError(
+                f"[fit_textbox_kwargs] rename_params must be a dict mapping "
+                f"canonical names to display strings, got {type(_v).__name__}."
+            )
+        for _rk, _rv in _v.items():
+            if not isinstance(_rk, str) or not isinstance(_rv, str):
+                raise ValueError(
+                    f"[fit_textbox_kwargs] rename_params keys and values "
+                    f"must be strings, got ({_rk!r}: {_rv!r})."
+                )
+    _v = textbox_kwargs.get('fontsize')
+    if _v is not None and (not isinstance(_v, int) or _v <= 0):
+        raise ValueError(
+            f"[fit_textbox_kwargs] fontsize must be a positive int, "
+            f"got {_v!r}."
+        )
+    _v = textbox_kwargs.get('format', 'auto')
+    if _v not in ('multiline', 'compact', 'auto'):
+        raise ValueError(
+            f"[fit_textbox_kwargs] format must be 'multiline'|'compact'|'auto', "
+            f"got {_v!r}."
+        )
+    _v = textbox_kwargs.get('show_fields')
+    if _v is not None:
+        for _f in _v:
+            if _f not in FIT_TEXTBOX_SHOW_FIELDS:
+                raise ValueError(
+                    f"[fit_textbox_kwargs] unknown show_fields entry {_f!r}. "
+                    f"Fix: choose from {sorted(FIT_TEXTBOX_SHOW_FIELDS)}."
+                )
+
+
 def render_fit_textbox(ax,
                        curves_list: List[Dict[str, Any]],
                        fits_per_curve: List[List[Dict[str, Any]]],
@@ -265,18 +353,10 @@ def render_fit_textbox(ax,
             value's decimal place to error's place (after error → 1 sf).
     """
     # ---- Resolve overrides from textbox_kwargs vs style defaults -------
+    # PHASE_13_118_DF S1 v0.2: every sub-key and value rule lives in
+    # check_fit_textbox_kwargs (one owner); below only the values are read.
+    check_fit_textbox_kwargs(textbox_kwargs)
     textbox_kwargs = textbox_kwargs or {}
-    _allowed_sub_keys = {
-        'fontsize', 'format', 'show_fields',
-        # Phase 13.50 step 3 — fit-rendering overhaul extensions
-        'rename_params', 'value_format', 'error_format', 'precision_mode',
-    }
-    for _k in textbox_kwargs:
-        if _k not in _allowed_sub_keys:
-            raise ValueError(
-                f"[fit_textbox_kwargs] unknown sub-key {_k!r}. "
-                f"Fix: choose from {sorted(_allowed_sub_keys)}."
-            )
 
     position = _style_get('fit.position', 'upper left')
     # Phase 13.50.DF — separate value/error precision keys replace fit.text_format
@@ -292,57 +372,24 @@ def render_fit_textbox(ax,
     # Override-then-style precedence (same as 'fontsize' override below).
     _override_value_format = textbox_kwargs.get('value_format')
     if _override_value_format is not None:
-        if not isinstance(_override_value_format, str):
-            raise ValueError(
-                f"[fit_textbox_kwargs] value_format must be a format-spec "
-                f"string (e.g. '.4g'), got {_override_value_format!r}."
-            )
         value_format = _override_value_format
 
     _override_error_format = textbox_kwargs.get('error_format')
     if _override_error_format is not None:
-        if not isinstance(_override_error_format, str):
-            raise ValueError(
-                f"[fit_textbox_kwargs] error_format must be a format-spec "
-                f"string (e.g. '.2g'), got {_override_error_format!r}."
-            )
         error_format = _override_error_format
 
     _override_precision_mode = textbox_kwargs.get('precision_mode')
     if _override_precision_mode is not None:
-        if _override_precision_mode not in ('physics', 'uniform'):
-            raise ValueError(
-                f"[fit_textbox_kwargs] precision_mode must be "
-                f"'physics'|'uniform'|None, got {_override_precision_mode!r}."
-            )
         precision_mode = _override_precision_mode
 
     # rename_params is threaded into _resolve_display_name() calls below.
     # No style fallback — it's per-call only (the _DISPLAY_NAMES map is the
     # global default; rename_params is the per-call override layer).
     _rename_params = textbox_kwargs.get('rename_params')
-    if _rename_params is not None:
-        if not isinstance(_rename_params, dict):
-            raise ValueError(
-                f"[fit_textbox_kwargs] rename_params must be a dict mapping "
-                f"canonical names to display strings, got {type(_rename_params).__name__}."
-            )
-        # Lightweight value-type check: dict[str, str]. Empty dict is fine.
-        for _k, _v in _rename_params.items():
-            if not isinstance(_k, str) or not isinstance(_v, str):
-                raise ValueError(
-                    f"[fit_textbox_kwargs] rename_params keys and values "
-                    f"must be strings, got ({_k!r}: {_v!r})."
-                )
 
     # B1/R5 fontsize resolution: per-call override > facet/default style.
     _override_fontsize = textbox_kwargs.get('fontsize')
     if _override_fontsize is not None:
-        if not isinstance(_override_fontsize, int) or _override_fontsize <= 0:
-            raise ValueError(
-                f"[fit_textbox_kwargs] fontsize must be a positive int, "
-                f"got {_override_fontsize!r}."
-            )
         fontsize = _override_fontsize
     elif facet_mode:
         fontsize = _style_get('fit.text_fontsize_facet', 7)
@@ -353,11 +400,6 @@ def render_fit_textbox(ax,
     # fits (the density case that motivated B2). 'multiline' (v1.0 default)
     # remains the explicit verbose form. 'compact' = one line per fit.
     _format_mode = textbox_kwargs.get('format', 'auto')
-    if _format_mode not in ('multiline', 'compact', 'auto'):
-        raise ValueError(
-            f"[fit_textbox_kwargs] format must be 'multiline'|'compact'|'auto', "
-            f"got {_format_mode!r}."
-        )
     if _format_mode == 'auto':
         # Count total fit blocks across curves to decide auto threshold
         _n_blocks = sum(len(cr) for cr in fits_per_curve if cr)
@@ -366,16 +408,6 @@ def render_fit_textbox(ax,
     # show_fields filter (None → all)
     _show_fields = textbox_kwargs.get('show_fields')
     if _show_fields is not None:
-        _valid_fields = {'amplitude', 'center', 'sigma',
-                         'slope', 'intercept',
-                         'chi2', 'ndf', 'redchi',
-                         'fit_name', 'x_range'}
-        for _f in _show_fields:
-            if _f not in _valid_fields:
-                raise ValueError(
-                    f"[fit_textbox_kwargs] unknown show_fields entry {_f!r}. "
-                    f"Fix: choose from {sorted(_valid_fields)}."
-                )
         _show_set = set(_show_fields)
     else:
         _show_set = None  # show all

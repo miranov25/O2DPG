@@ -218,6 +218,45 @@ def test_S8_05_fixture_exercises_edge_and_empty_bins(drawn):
     assert hidden > 0
 
 
+# -- PHASE_13_118_DF S1: the profile-layer fit against raw NumPy --------------
+def test_S8_08_faceted_overlay_fit_equals_numpy_on_raw_rows():
+    """PHASE_13_118_DF S1, review condition C-7: with ``fit='pol1'`` the
+    profile-layer fit of every cell equals a weighted least-squares line
+    (numpy.polyfit, absolute errors) through the profile points rebuilt here
+    from the raw rows: bin mean, standard error std(ddof=1)/sqrt(n), only
+    bins with at least ``min_entries`` rows."""
+    df = _frame()
+    fig, axes, stats = DFDraw(df).draw(
+        'y:x', type='hist2d+profile', facet_by='pid', selection=SELECTION,
+        fit='pol1')
+    try:
+        for pid in (0, 1, 2):
+            cell = stats['per_group'][str(pid)]
+            rows, finite = _cell_rows(df, pid)
+            x = rows.x.to_numpy()[finite]
+            y = rows.y.to_numpy()[finite]
+            lo, hi = cell['layers'][1]['autorange_used']
+            edges = np.linspace(lo, hi, PROFILE_BINS + 1)
+            members = _profile_members(x, edges)
+            counts = np.array([m.sum() for m in members])
+            shown = counts >= MIN_ENTRIES
+            centres = 0.5 * (edges[:-1] + edges[1:])
+            means = np.array([y[m].mean() for m, s in zip(members, shown) if s])
+            sems = np.array([y[m].std(ddof=1) / np.sqrt(m.sum())
+                             for m, s in zip(members, shown) if s])
+            coef, cov = np.polyfit(centres[shown], means, 1, w=1 / sems,
+                                   cov='unscaled')
+            fit = cell['layers'][1]['fit'][0][0]
+            assert fit['fit_status'] == 'ok' and fit['n_data'] == int(shown.sum())
+            np.testing.assert_allclose(fit['params'], coef, rtol=1e-6,
+                                       err_msg=f'params, facet {pid}')
+            np.testing.assert_allclose(fit['param_errors'],
+                                       np.sqrt(np.diag(cov)), rtol=1e-6,
+                                       err_msg=f'errors, facet {pid}')
+    finally:
+        plt.close(fig)
+
+
 # -- C4 companion forms (review P2-1) -----------------------------------------
 
 def _vector_frame():

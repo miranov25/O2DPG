@@ -113,8 +113,10 @@ REFUSED = [
     ('normalize', 'ratio'),
     ('normalize_layout', 'overlay'),
     ('delta_facet', 'pid'),
-    ('fit', 'pol1'),
-    ('fit_textbox_kwargs', {}),
+    # PHASE_13_118_DF S1: ('fit', 'pol1') and ('fit_textbox_kwargs', {})
+    # are accepted now (profile layer); they are tested in
+    # test_phase_13_118_s1_faceted_overlay_fit.py.  summary_fit stays
+    # refused until S3.
     ('summary_fit', 'pol1'),
     # density keyword that would limit only one layer's population
     ('range', ((0.0, 0.5), (-1.0, 1.0))),

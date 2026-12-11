@@ -375,6 +375,90 @@ def _normalize_one_fit(spec) -> Dict:
 
 
 # =============================================================================
+# Data-independent checks (PHASE_13_118_DF S1 v0.2, review finding C01)
+# =============================================================================
+
+def check_fit_dict(fit_dict: Dict) -> None:
+    """Check the parts of one normalized fit dict that do not depend on data.
+
+    This is the one owner of these rules: ``dispatch_fit`` calls it before
+    every fit, and a facet route can call it (via ``validate_fit_spec``)
+    before any Figure exists.  A legitimate failure that depends on the data
+    (too few points, no convergence) is not checked here; it stays a fit
+    result with ``fit_status`` 'failed'.
+
+    Raises
+    ------
+    ValueError
+        ``'fun'`` is neither a registered name nor a callable; ``'initial'``
+        is not a sequence of numbers; ``'range'`` is not two numbers;
+        ``'kwargs'`` is not a dict.
+    """
+    fun_spec = fit_dict.get('fun')
+    if isinstance(fun_spec, str):
+        if fun_spec.lower() not in _FIT_REGISTRY:
+            raise ValueError(
+                f"[dfdraw.fits] Unknown fit name {fun_spec!r}. "
+                f"Available: {sorted(_FIT_REGISTRY)}. "
+                f"Fix: use a registered name, or register your own with "
+                f"dfdraw.register_fit({fun_spec!r}, my_callable)."
+            )
+    elif not callable(fun_spec):
+        raise ValueError(
+            f"[dfdraw.fits] 'fun' must be str or callable; got "
+            f"{type(fun_spec).__name__}."
+        )
+
+    initial = fit_dict.get('initial')
+    if initial is not None:
+        try:
+            if isinstance(initial, (str, bytes)) or not np.iterable(initial):
+                raise TypeError
+            np.asarray(list(initial), dtype=float)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"[dfdraw.fits] 'initial' (or 'p0') must be a sequence of "
+                f"numbers, one per fit parameter; got {initial!r}."
+            ) from None
+
+    fit_range = fit_dict.get('range')
+    if fit_range is not None:
+        try:
+            if isinstance(fit_range, (str, bytes)) or not np.iterable(fit_range):
+                raise TypeError
+            _lo_hi = list(fit_range)
+            if len(_lo_hi) != 2:
+                raise TypeError
+            float(_lo_hi[0]), float(_lo_hi[1])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"[dfdraw.fits] 'range' must be two numbers (low, high); "
+                f"got {fit_range!r}."
+            ) from None
+
+    cf_kwargs = fit_dict.get('kwargs')
+    if cf_kwargs is not None and not isinstance(cf_kwargs, dict):
+        raise ValueError(
+            f"[dfdraw.fits] 'kwargs' must be a dict of scipy curve_fit "
+            f"options; got {type(cf_kwargs).__name__}."
+        )
+
+
+def validate_fit_spec(fit, n_curves: int = 1) -> List[List[Dict]]:
+    """Normalize ``fit=`` and check every fit dict without any data.
+
+    Same result as ``normalize_fit_spec``; raises the same ``ValueError`` a
+    later ``dispatch_fit`` would raise for a malformed specification, so a
+    caller can refuse it before creating a Figure.
+    """
+    normalized = normalize_fit_spec(fit, n_curves)
+    for per_curve in normalized:
+        for fd in per_curve:
+            check_fit_dict(fd)
+    return normalized
+
+
+# =============================================================================
 # Single-fit dispatch
 # =============================================================================
 
@@ -402,30 +486,22 @@ def dispatch_fit(x_data, y_data, fit_dict, *,
     fit_result : dict
         Per-fit dict per §3.5b of the proposal.
     """
+    # ----- Check the specification (no data needed) -----
+    # PHASE_13_118_DF S1 v0.2: one owner for these rules, check_fit_dict.
+    check_fit_dict(fit_dict)
+
     # ----- Resolve function -----
     fun_spec = fit_dict['fun']
     fit_name: str
     if isinstance(fun_spec, str):
         name = fun_spec.lower()
-        if name not in _FIT_REGISTRY:
-            raise ValueError(
-                f"[dfdraw.fits] Unknown fit name {fun_spec!r}. "
-                f"Available: {sorted(_FIT_REGISTRY)}. "
-                f"Fix: use a registered name, or register your own with "
-                f"dfdraw.register_fit({fun_spec!r}, my_callable)."
-            )
         callable_fn = _FIT_REGISTRY[name]
         initial_heuristic = _FIT_INITIAL_HEURISTICS.get(name)
         fit_name = fun_spec
-    elif callable(fun_spec):
+    else:
         callable_fn = fun_spec
         initial_heuristic = None
         fit_name = getattr(fun_spec, '__name__', '<callable>')
-    else:
-        raise ValueError(
-            f"[dfdraw.fits] 'fun' must be str or callable; got "
-            f"{type(fun_spec).__name__}."
-        )
 
     # ----- Apply range filter -----
     x_data = np.asarray(x_data, dtype=float)
@@ -495,7 +571,7 @@ def dispatch_fit(x_data, y_data, fit_dict, *,
     sigma = yerr_fit if (use_errors and yerr_fit is not None) else None
 
     # ----- Compose scipy.curve_fit kwargs -----
-    cf_kwargs = dict(fit_dict.get('kwargs', {}))
+    cf_kwargs = dict(fit_dict.get('kwargs') or {})
     if 'method' in fit_dict:
         cf_kwargs.setdefault('method', fit_dict['method'])
     if 'bounds' in fit_dict:
