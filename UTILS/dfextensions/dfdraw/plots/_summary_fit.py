@@ -51,6 +51,16 @@ def render_summary_fit(
     # placement renderer (was an undisclosed partial in step 6: orientation
     # was honored only by the slot renderer). 'row' default preserves layout.
     orientation: str = 'row',
+    # PHASE_13_118_DF S3b-1: the main Figure's cell order and group
+    # identities (see _summary_axis); None derives them from the fits.
+    cell_order: Optional[List[Any]] = None,
+    group_order: Optional[List[Any]] = None,
+    group_is_interval: bool = False,
+    # PHASE_13_118_DF S3b-2: exact facet edges by cell name (numeric axis),
+    # the main Figure's legend title, and the grid columns.
+    cell_edges: Optional[Dict[str, Tuple[float, float]]] = None,
+    legend_title: Optional[str] = None,
+    ncols: Union[str, int] = 'auto',
 ) -> Tuple[Dict[str, plt.Figure], Any, Optional[str]]:
     """Render the requested summary fits as standalone figures.
 
@@ -145,6 +155,9 @@ def render_summary_fit(
             facet_by_cols=facet_by_cols,
             title=title, title_overflow=title_overflow,
             expr_for_auto_title=expr_for_auto_title, style=style,
+            cell_order=cell_order, group_order=group_order,
+            group_is_interval=group_is_interval,
+            cell_edges=cell_edges, legend_title=legend_title, ncols=ncols,
         )
         if params_fig is not None:
             figs['figure'] = params_fig
@@ -197,6 +210,10 @@ _ALLOWED_DICT_KEYS = {
     # physics convention).
     'value_format',
     'error_format',
+    # PHASE_13_118_DF S3b-2: columns of the parameter-panel grid of the
+    # 'figure' kind: 'auto' (default; 2 params -> 1x2, 3 -> 1x3, 4 -> 2x2,
+    # otherwise at most 3 columns) or a positive int (1 = stacked).
+    'ncols',
 }
 _ALLOWED_MODES = {'subplots', 'overlay'}
 _ALLOWED_DATA_FORMATS = {'dict', 'pandas'}
@@ -362,6 +379,15 @@ def _normalize_summary_fit_spec(value: Any) -> Dict[str, Any]:
                     f"Fix: 'params': ['sigma','center']."
                 )
             canonical['params'] = p
+        if 'ncols' in value:
+            nc = value['ncols']
+            if not (nc == 'auto' or (isinstance(nc, int)
+                                     and not isinstance(nc, bool) and nc >= 1)):
+                raise ValueError(
+                    f"summary_fit 'ncols' must be 'auto' or a positive int; "
+                    f"got {nc!r}. Fix: 'ncols': 2."
+                )
+            canonical['ncols'] = nc
         if 'mode' in value:
             if value['mode'] not in _ALLOWED_MODES:
                 raise ValueError(
@@ -851,12 +877,29 @@ def _fmt_num(x, fmt):
 # Params figure renderer
 # ============================================================================
 
+def _grid_shape(n_params, ncols='auto'):
+    """PHASE_13_118_DF S3b-2 (Architect request, 2026-12-11): rows x columns
+    of the parameter panels.  'auto': 1 -> 1x1, 2 -> 1x2, 3 -> 1x3,
+    4 -> 2x2, 5-6 -> 2x3, more -> 3 columns.  An int fixes the columns."""
+    if ncols == 'auto':
+        ncols = 2 if n_params == 4 else min(max(n_params, 1), 3)
+    ncols = max(1, min(int(ncols), max(n_params, 1)))
+    return int(np.ceil(n_params / ncols)), ncols
+
+
 def _render_params_figure(
     rows, *, params, mode, annotate, value_format,
     group_by_col, facet_by_cols,
     title, title_overflow, expr_for_auto_title, style,
+    cell_order=None, group_order=None, group_is_interval=False,
+    cell_edges=None, legend_title=None, ncols='auto',
 ) -> Optional[plt.Figure]:
     """Render the parameter-trend figure per §3.4 conventions.
+
+    PHASE_13_118_DF S3b-2: the panels form a grid (see _grid_shape), one
+    legend for all panels sits above them, the X axis is titled once with
+    the facet variable, and a binned numeric facet is drawn at the exact
+    centres of its bins.
 
     Returns None when neither group_by nor facet_by is present (no x-axis).
     """
@@ -867,6 +910,8 @@ def _render_params_figure(
     if not param_names:
         return None
     n_params = len(param_names)
+    axis = _summary_axis(rows, group_by_col, facet_by_cols, cell_order,
+                         group_order, group_is_interval, style, cell_edges)
 
     subplot_w = _style_get(style, 'summary_fit.figure.subplot_width', 4.0)
     subplot_h = _style_get(style, 'summary_fit.figure.subplot_height', 3.0)
@@ -876,26 +921,62 @@ def _render_params_figure(
                                           max(4.0, subplot_h * 1.2)))
         for p in param_names:
             _plot_param_overlay(ax, rows, p, group_by_col, facet_by_cols,
-                                annotate, value_format, style)
+                                annotate, value_format, style, axis)
+        _set_x_axis(ax, axis)
         ax.legend(loc='best', fontsize=8)
-    else:
-        nrows = int(np.ceil(np.sqrt(n_params)))
-        ncols = int(np.ceil(n_params / nrows))
-        fig, axes = plt.subplots(
-            nrows, ncols,
-            figsize=(subplot_w * ncols, subplot_h * nrows),
-            squeeze=False,
-        )
-        for idx, p in enumerate(param_names):
-            ax = axes.flat[idx]
-            _plot_param_subplot(ax, rows, p, group_by_col, facet_by_cols,
-                                annotate, value_format, style)
-        for idx in range(n_params, nrows * ncols):
-            axes.flat[idx].set_visible(False)
+        _apply_title(fig, rows, title, title_overflow, expr_for_auto_title, style)
+        fig.tight_layout()
+        return fig
+
+    nrows, ncols = _grid_shape(n_params, ncols)
+    fig, axes = plt.subplots(
+        nrows, ncols,
+        figsize=(subplot_w * ncols, subplot_h * nrows + 0.9),
+        squeeze=False,
+    )
+    for idx, p in enumerate(param_names):
+        ax = axes.flat[idx]
+        _plot_param_subplot(ax, rows, p, group_by_col, facet_by_cols,
+                            annotate, value_format, style, axis)
+        # The X axis title once per column, under the bottom panel.
+        if idx + ncols < n_params:
+            ax.set_xlabel('')
+    for idx in range(n_params, nrows * ncols):
+        axes.flat[idx].set_visible(False)
 
     _apply_title(fig, rows, title, title_overflow, expr_for_auto_title, style)
-    fig.tight_layout()
+    _place_shared_legend(fig, axes, axis, legend_title)
     return fig
+
+
+def _place_shared_legend(fig, axes, axis, legend_title):
+    """One legend for all panels, above them and below the title; the
+    panels get the rest of the Figure (measured after drawing)."""
+    from matplotlib.lines import Line2D
+    groups_shown = axis.get('legend_groups') or []
+    if not groups_shown:
+        fig.tight_layout()
+        return
+    handles = [Line2D([], [], color=axis['colors'][g], marker='o',
+                      markersize=4, linestyle='-' if g in axis['groups'] else ':')
+               for g in groups_shown]
+    labels = [axis['names'][g] + ('' if g in axis['groups'] else ' (no fit)')
+              for g in groups_shown]
+    legend = fig.legend(handles, labels, loc='upper center',
+                        ncol=min(len(labels), 6), fontsize=8,
+                        title=legend_title, title_fontsize=8,
+                        frameon=True)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = fig.transFigure.inverted()
+    top = 1.0
+    if fig._suptitle is not None and fig._suptitle.get_text():
+        st_box = fig._suptitle.get_window_extent(renderer).transformed(inv)
+        top = st_box.y0 - 0.01
+    lg_box = legend.get_window_extent(renderer).transformed(inv)
+    legend.set_bbox_to_anchor((0.5, top), transform=fig.transFigure)
+    panel_top = max(0.3, top - lg_box.height - 0.02)
+    fig.tight_layout(rect=(0, 0, 1, panel_top))
 
 
 def _all_param_names(rows):
@@ -912,59 +993,183 @@ def _all_param_names(rows):
     return list(seen.keys())
 
 
-def _plot_param_subplot(ax, rows, param, group_by_col, facet_by_cols,
-                        annotate, value_format, style):
-    """One subplot per param: X = facet (or group), Y = param value."""
+def _summary_axis(rows, group_by_col, facet_by_cols, cell_order,
+                  group_order, group_is_interval, style, cell_edges=None):
+    """PHASE_13_118_DF S3b-1 (review finding A-1): the positions, colours
+    and names of the summary figure.
+
+    * X position of a point = the index of its own cell in the main
+      Figure's cell order (``cell_order``, recorded by the facet
+      dispatcher), or, without it, in the order of the cells that hold a
+      fit.  A group without a fit in a cell leaves a gap there; before, a
+      group's points were placed by their count (0, 1, 2, ...), so after a
+      missing cell every point stood under the wrong cell label.
+    * Group colour = the main Figure's colour: the palette
+      ``colors.palette`` at the group's index in the main Figure's group
+      identities (``group_order``).  Without it, the groups are merged in
+      the order they appear inside the cells.
+    * Group name = the main legend's text (``'(a, b]'`` for binned groups).
+    """
     use_facet_x = bool(facet_by_cols)
+    if use_facet_x:
+        x_names = _uniq([_format_facet_key(k if isinstance(k, tuple) else (k,),
+                                           facet_by_cols)
+                         for k in (cell_order or [])])
+        for r in rows:
+            if r.get('facet') not in x_names:
+                x_names.append(r.get('facet'))
+    else:
+        x_names = None
+    # group identities: the main Figure's, else merged from the cells
+    present = _uniq([r.get('group') for r in rows if r.get('group') is not None])
+    if group_order:
+        order = [str(g) for g in group_order]
+    else:
+        order = []
+        by_cell: Dict[Any, List[Any]] = {}
+        for r in rows:
+            by_cell.setdefault(r.get('facet'), [])
+            if r.get('group') is not None and str(r['group']) not in by_cell[r.get('facet')]:
+                by_cell[r.get('facet')].append(str(r['group']))
+        for seq in by_cell.values():
+            prev = None
+            for g in seq:
+                if g not in order:
+                    order.insert(order.index(prev) + 1 if prev in order else
+                                 (0 if prev is None else len(order)), g)
+                prev = g
+    for g in present:
+        if str(g) not in order:
+            order.append(str(g))
+    groups = sorted(present, key=lambda g: order.index(str(g)))
+    palette = plt.colormaps.get_cmap(
+        _style_get(style, 'colors.palette', 'tab10'))
+    colors = {g: palette(order.index(str(g)) % 10) for g in groups}
+    from ._numeric_labels import interval_display_text
+    if group_is_interval:
+        names = {g: interval_display_text(g) for g in groups}
+    else:
+        names = {g: str(g) for g in groups}
+    if not use_facet_x:
+        x_names = [names[g] for g in groups]
+    # PHASE_13_118_DF S3b-2: the legend lists every group of the main
+    # Figure (a group without any fit is marked), and the X axis.
+    legend_groups = list(groups)
+    if group_order and use_facet_x and group_by_col is not None:
+        for g in order:
+            if g not in [str(x) for x in legend_groups]:
+                legend_groups.append(g)
+                colors[g] = palette(order.index(g) % 10)
+                names[g] = (interval_display_text(g) if group_is_interval
+                            else str(g))
+        legend_groups.sort(key=lambda g: order.index(str(g)))
+    # X positions: the exact bin centres of a binned numeric facet (one
+    # facet column, every cell with known edges), else 0, 1, 2, ...
+    x_pos = list(range(len(x_names)))
+    numeric = False
+    tick_text = [str(v) for v in x_names]
+    if use_facet_x and len(facet_by_cols) == 1:
+        prefix = f"{facet_by_cols[0]}="
+        plain = [str(v)[len(prefix):] if str(v).startswith(prefix) else str(v)
+                 for v in x_names]
+        tick_text = plain
+        if cell_edges and all(v in cell_edges for v in plain):
+            x_pos = [0.5 * (cell_edges[v][0] + cell_edges[v][1]) for v in plain]
+            numeric = True
+    if use_facet_x:
+        x_label = ', '.join(str(c) for c in facet_by_cols)
+    else:
+        x_label = str(group_by_col) if group_by_col is not None else ''
+    return {'use_facet_x': use_facet_x, 'x_names': x_names,
+            'groups': groups, 'colors': colors, 'names': names,
+            'legend_groups': legend_groups if group_by_col is not None else [],
+            'x_pos': x_pos, 'numeric': numeric, 'tick_text': tick_text,
+            'x_label': x_label}
+
+
+def _positioned(rows, param, axis, group_filter=None):
+    """(positions, values, errors) of one series at its true X positions;
+    NaN where the series has no fit (the drawn line breaks there)."""
+    n = len(axis['x_names'])
+    ys = np.full(n, np.nan)
+    es = np.full(n, np.nan)
+    for r in rows:
+        if axis['use_facet_x']:
+            if group_filter is not None and r.get('group') != group_filter:
+                continue
+            key = r.get('facet')
+        else:
+            key = axis['names'].get(r.get('group'))
+        y = r.get(param)
+        if y is None or key not in axis['x_names']:
+            continue
+        i = axis['x_names'].index(key)
+        if np.isfinite(ys[i]):
+            continue   # one point per x per group; first wins (unchanged)
+        ys[i] = y
+        e = r.get(f'{param}_err')
+        es[i] = e if e is not None else np.nan
+    return np.asarray(axis['x_pos'], dtype=float), ys, es
+
+
+def _set_x_axis(ax, axis):
+    """PHASE_13_118_DF S3b-2: a numeric facet keeps matplotlib's numeric
+    ticks; other cells get their plain value as the tick label (without
+    the repeated 'column=' prefix).  The axis title names the variable."""
+    if not axis['numeric']:
+        ax.set_xticks(axis['x_pos'])
+        ax.set_xticklabels(axis['tick_text'], rotation=30, ha='right',
+                           fontsize=8)
+    ax.set_xlabel(axis['x_label'], fontsize=9)
+
+
+
+def _annotate_points(ax, xs, ys, annotate, value_format, style, *, full_style):
+    shown = [(x, y) for x, y in zip(xs, ys) if np.isfinite(y)]
+    if not _should_annotate(annotate, len(shown)):
+        return
+    for x, y in shown:
+        if full_style:
+            ax.annotate(_fmt_num(y, value_format), (x, y),
+                        fontsize=_style_get(style, 'summary_fit.figure.annotate_fontsize', 8),
+                        xytext=_style_get(style, 'summary_fit.figure.annotate_offset', (5, 5)),
+                        textcoords='offset points')
+        else:
+            ax.annotate(_fmt_num(y, value_format), (x, y), fontsize=8,
+                        xytext=(5, 5), textcoords='offset points')
+
+
+def _plot_param_subplot(ax, rows, param, group_by_col, facet_by_cols,
+                        annotate, value_format, style, axis=None):
+    """One subplot per param: X = facet (or group), Y = param value."""
+    if axis is None:
+        axis = _summary_axis(rows, group_by_col, facet_by_cols, None, None,
+                             False, style)
+    use_facet_x = axis['use_facet_x']
     color_by_group = use_facet_x and group_by_col is not None
 
     if color_by_group:
-        # X = facet, color = group.
-        groups = _uniq([r.get('group') for r in rows])
-        cmap_colors = plt.get_cmap('tab10').colors
-        for gi, gv in enumerate(groups):
-            xs, ys, errs = _series_for(rows, param, x_field='facet',
-                                       group_filter=gv)
-            if not xs:
+        # X = facet, colour = group (the main Figure's colour and name).
+        for gv in axis['groups']:
+            xs, ys, errs = _positioned(rows, param, axis, group_filter=gv)
+            if not np.isfinite(ys).any():
                 continue
-            ax.errorbar(range(len(xs)), ys, yerr=errs, fmt='o-',
-                        color=cmap_colors[gi % len(cmap_colors)],
-                        label=str(gv), markersize=4)
-            ax.set_xticks(range(len(xs)))
-            ax.set_xticklabels([str(v) for v in xs], rotation=30, ha='right',
-                               fontsize=8)
-            if _should_annotate(annotate, len(xs)):
-                for i, (y, e) in enumerate(zip(ys, errs)):
-                    ax.annotate(_fmt_num(y, value_format), (i, y),
-                                fontsize=_style_get(style, 'summary_fit.figure.annotate_fontsize', 8),
-                                xytext=_style_get(style, 'summary_fit.figure.annotate_offset', (5, 5)),
-                                textcoords='offset points')
-        ax.legend(fontsize=7, loc='best')
-    elif use_facet_x:
-        xs, ys, errs = _series_for(rows, param, x_field='facet')
-        if xs:
-            ax.errorbar(range(len(xs)), ys, yerr=errs, fmt='o-',
-                        markersize=4)
-            ax.set_xticks(range(len(xs)))
-            ax.set_xticklabels([str(v) for v in xs], rotation=30, ha='right',
-                               fontsize=8)
-            if _should_annotate(annotate, len(xs)):
-                for i, y in enumerate(ys):
-                    ax.annotate(_fmt_num(y, value_format), (i, y), fontsize=8,
-                                xytext=(5, 5), textcoords='offset points')
+            ax.errorbar(xs, ys, yerr=errs, fmt='o-',
+                        color=axis['colors'][gv],
+                        label=axis['names'][gv], markersize=4)
+            _annotate_points(ax, xs, ys, annotate, value_format, style,
+                             full_style=True)
+        _set_x_axis(ax, axis)
+        # PHASE_13_118_DF S3b-2: one legend above all panels instead
+        # (_place_shared_legend).
     else:
-        # group only (no facet): X = group.
-        xs, ys, errs = _series_for(rows, param, x_field='group')
-        if xs:
-            ax.errorbar(range(len(xs)), ys, yerr=errs, fmt='o-',
-                        markersize=4)
-            ax.set_xticks(range(len(xs)))
-            ax.set_xticklabels([str(v) for v in xs], rotation=30, ha='right',
-                               fontsize=8)
-            if _should_annotate(annotate, len(xs)):
-                for i, y in enumerate(ys):
-                    ax.annotate(_fmt_num(y, value_format), (i, y), fontsize=8,
-                                xytext=(5, 5), textcoords='offset points')
+        # X = facet (no group), or X = group (no facet).
+        xs, ys, errs = _positioned(rows, param, axis)
+        if np.isfinite(ys).any():
+            ax.errorbar(xs, ys, yerr=errs, fmt='o-', markersize=4)
+            _set_x_axis(ax, axis)
+            _annotate_points(ax, xs, ys, annotate, value_format, style,
+                             full_style=False)
 
     ax.set_title(param, fontsize=10)
     ax.set_ylabel(param, fontsize=9)
@@ -972,17 +1177,15 @@ def _plot_param_subplot(ax, rows, param, group_by_col, facet_by_cols,
 
 
 def _plot_param_overlay(ax, rows, param, group_by_col, facet_by_cols,
-                        annotate, value_format, style):
+                        annotate, value_format, style, axis=None):
     """Overlay mode: all params share one axes (single y-scale)."""
-    use_facet_x = bool(facet_by_cols)
-    xs, ys, errs = _series_for(rows, param,
-                               x_field='facet' if use_facet_x else 'group')
-    if xs:
-        ax.errorbar(range(len(xs)), ys, yerr=errs, fmt='o-',
+    if axis is None:
+        axis = _summary_axis(rows, group_by_col, facet_by_cols, None, None,
+                             False, style)
+    xs, ys, errs = _positioned(rows, param, axis)
+    if np.isfinite(ys).any():
+        ax.errorbar(xs, ys, yerr=errs, fmt='o-',
                     label=param, markersize=4)
-        ax.set_xticks(range(len(xs)))
-        ax.set_xticklabels([str(v) for v in xs], rotation=30, ha='right',
-                           fontsize=8)
 
 
 def _series_for(rows, param, *, x_field, group_filter=None):

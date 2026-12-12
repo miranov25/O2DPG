@@ -52,6 +52,16 @@ _STAGEF_SINGLETON_STD_TOKEN = object()
 _FACET_LABEL_FORMAT_UNSET = object()
 
 
+def _main_legend_title(fig):
+    """PHASE_13_118_DF S3b-2: the title of the main Figure's shared legend
+    (e.g. 'Colors: abs(qpt_ITSTPC) (6 global bins)'), or None."""
+    for _legend in getattr(fig, 'legends', None) or []:
+        _title = _legend.get_title().get_text()
+        if _title:
+            return _title
+    return None
+
+
 def _scope_group_domain(df, group_by, bins=None, quantiles=None):
     """Classify physical group intervals on the selected/sampled Figure domain.
 
@@ -2717,6 +2727,18 @@ class DFDraw:
             kinds=spec['kinds'],
             group_by_col=group_by,
             facet_by_cols=facet_cols,
+            # PHASE_13_118_DF S3b-1: the main Figure's cell order and group
+            # identities, so each point sits at its own cell and each group
+            # keeps its colour and name (None: derived from the fits).
+            cell_order=getattr(fig, '_dfdraw_summary_cell_order', None),
+            group_order=getattr(fig, '_dfdraw_summary_group_order', None),
+            group_is_interval=getattr(
+                fig, '_dfdraw_summary_group_is_interval', False),
+            # PHASE_13_118_DF S3b-2: exact facet edges (numeric axis), the
+            # main Figure's legend title, and the grid columns.
+            cell_edges=getattr(fig, '_dfdraw_summary_cell_edges', None),
+            legend_title=_main_legend_title(fig),
+            ncols=spec.get('ncols', 'auto'),
             params=spec.get('params'),
             mode=spec.get('mode', 'subplots'),
             annotate=spec.get('annotate', False),
@@ -7185,6 +7207,13 @@ class DFDraw:
                     )
                 _effective_df['__dfdraw_facet_bin__'] = map_interval_labels(intervals)
                 _effective_facet_col = '__dfdraw_facet_bin__'
+                # PHASE_13_118_DF S3b-2: the exact edges of every facet bin,
+                # by its cell name, for the numeric axis of the summary_fit
+                # figure (never re-read from the rounded names).
+                _sf_cell_edges = {
+                    str(_name): (float(_iv.left), float(_iv.right))
+                    for _iv, _name in interval_labels(
+                        intervals.cat.categories).items()}
             # Replace df + facet_by for the rest of dispatch:
             df = _effective_df
             facet_by = _effective_facet_col
@@ -8173,6 +8202,23 @@ class DFDraw:
                     _aggregated_fits[(_gval,)] = _cell_fit
             if _aggregated_fits:
                 combined_stats['fit'] = _aggregated_fits
+
+        # PHASE_13_118_DF S3b-1 (review finding A-1 of the S3b request
+        # reviews, Opus48_3 and Fable5_1dfdraw): the summary_fit figure
+        # placed each group's points by their count, not by their cell, and
+        # coloured groups by first appearance.  Record the main Figure's
+        # cell order and group identities (the ones its colours come from)
+        # for _maybe_attach_summary_fit.  Presentation only.
+        fig._dfdraw_summary_cell_order = [(str(_g),) for _g in groups]
+        _sf_edges_local = locals().get('_sf_cell_edges')
+        if _sf_edges_local:
+            fig._dfdraw_summary_cell_edges = dict(_sf_edges_local)
+        _sf_group_ids = (global_groups if global_scope
+                         else plot_kwargs.get('_stat_group_order'))
+        if _sf_group_ids:
+            fig._dfdraw_summary_group_order = [str(_g) for _g in _sf_group_ids]
+            fig._dfdraw_summary_group_is_interval = bool(
+                _nd98_group_is_binned or plot_kwargs.get('_group_is_interval'))
 
         return fig, axes_flat[:n_groups], combined_stats
 
