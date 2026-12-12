@@ -554,6 +554,13 @@ def render_fit_textbox(ax,
     # renderer so vector composition can replace only its own new boxes.
     # Scalar textboxes and annotations from other owners are unchanged.
     fit_text_artist._dfdraw_fit_textbox = True
+    # PHASE_13_118_DF S3b-3: the number of fits shown, for the note that
+    # replaces a box too large for its panel.
+    fit_text_artist._dfdraw_fit_count = len(blocks)
+    # The PHASE_13_103 vector aggregate (wrap_to_axes) has its own contract:
+    # all branch labels stay visible inside the facet.  S3b-3 then only
+    # requires the box inside its panel, not the height share.
+    fit_text_artist._dfdraw_fit_box_aggregate = bool(wrap_to_axes)
     if wrap_to_axes:
         _wrap_fit_textbox_to_axes(ax, fit_text_artist)
 

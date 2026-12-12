@@ -4467,4 +4467,22 @@ FEATURES = [
             'test_phase_13_118_s3b2_summary_figure_layout.py::test_CTL_G09_overlay_mode_single_axes',
         ],
     },
+    {
+        "id": "FIT.facet_boxes_inside_panels",
+        "name": "in a faceted Figure every fit box is kept inside its panel after the final layout (left to right, at most fit.box_max_height_fraction = 0.5 of its height): long lines broken between whole tokens (a value, its error, chi2/ndf stay whole), then the font lowered in 1 pt steps to text_fit.min_fontsize (7 pt); a box that still does not fit shows '<n> fits: see summary_fit' (fit.box_overflow='note', default), stays as it is ('keep') or the rule is off ('off'); one warning names the panels; the full text stays on the text object; fit numbers unchanged; unfaceted plots untouched (PHASE_13_118_DF S3b-3, Architect decisions a-c 2026-12-12)",
+        "category": "FIT",
+        "tests": [
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B01_crowded_figure_every_box_inside_or_a_note',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B02_box_broken_between_whole_tokens_when_that_suffices',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B03_boxes_that_fit_are_unchanged',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B04_keep_mode_leaves_the_box_and_warns',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B05_off_mode_no_change_no_warning',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[overflow-unknown]',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[height-zero]',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[height-above-one]',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B07_fit_numbers_unchanged',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B08_unfaceted_plot_not_touched',
+            'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B09_faceted_overlay_boxes_inside',
+        ],
+    },
 ]

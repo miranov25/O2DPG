@@ -155,6 +155,16 @@ DEFAULT_STYLE: Dict[str, Any] = {
     "fit.precision_mode":        None,           # None | 'physics' (auto-align value decimals to error) | 'uniform'
     "fit.text_padding":          0.4,
     "fit.position":              "upper left",
+    # PHASE_13_118_DF S3b-3 (Architect decisions a-c, 2026-12-12): in a
+    # faceted Figure every fit box is kept inside its panel, measured after
+    # the final layout: long lines are broken between whole tokens, then
+    # the font shrinks down to text_fit.min_fontsize (7 pt).  A box that
+    # still does not fit, or is taller than this share of the panel, is
+    # replaced by a one-line note ('note', default; one warning names
+    # them), kept as it is with the warning ('keep'), or never touched
+    # ('off').  The numbers stay in stats['fit'] and in summary_fit.
+    "fit.box_overflow":          "note",
+    "fit.box_max_height_fraction": 0.5,
     # PHASE_13_112_DF (AD-1/13.112.DF, Architect decision 3b, 2026-11-20): a
     # fit line over FILLED histogram bars keeps the curve colour and gets an
     # outline of this colour, this many points wide on each side of the
@@ -447,6 +457,19 @@ def set_style(style: Union[str, Dict[str, Any], None] = None) -> None:
         # PHASE_13_114_DF: refuse a bad text_fit.* value before anything changes.
         from .plots._text_fit import validate_text_fit_style
         validate_text_fit_style(style)
+        # PHASE_13_118_DF S3b-3: the fit-box keys.
+        if 'fit.box_overflow' in style and style['fit.box_overflow'] not in (
+                'note', 'keep', 'off'):
+            raise ValueError(
+                f"style key 'fit.box_overflow': {style['fit.box_overflow']!r} is "
+                f"not valid; give 'note', 'keep' or 'off'")
+        if 'fit.box_max_height_fraction' in style:
+            _v = style['fit.box_max_height_fraction']
+            if (isinstance(_v, bool) or not isinstance(_v, (int, float))
+                    or not 0 < float(_v) <= 1):
+                raise ValueError(
+                    f"style key 'fit.box_max_height_fraction': {_v!r} is not "
+                    f"valid; give a number in (0, 1]")
         _current_style.update(style)
         _apply_to_matplotlib()
         return

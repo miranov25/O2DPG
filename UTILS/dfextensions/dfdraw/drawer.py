@@ -1776,6 +1776,149 @@ def _text_fit_problems(fig, panels, renderer):
     return found
 
 
+def _wrap_between_tokens(line, font, renderer, limit_px):
+    """PHASE_13_118_DF S3b-3: break ``line`` into lines no wider than
+    ``limit_px``, only between whole tokens.  A compact fit line separates
+    its fields by two spaces, so those are the breaks; a value, its error
+    and a chi2/ndf stay whole.  Continuation lines are indented by two
+    spaces.  None if one token alone is too wide."""
+    import re as _re
+
+    def width(text):
+        return renderer.get_text_width_height_descent(text, font, False)[0]
+    if width(line) <= limit_px:
+        return [line]
+    indent = line[:len(line) - len(line.lstrip())]
+    tokens = [t for t in _re.split(r'\s{2,}', line.strip()) if t]
+    if len(tokens) < 2:
+        return None
+    lines, current = [], indent + tokens[0]
+    for token in tokens[1:]:
+        candidate = current + '  ' + token
+        if width(candidate) <= limit_px:
+            current = candidate
+        else:
+            lines.append(current)
+            current = indent + '  ' + token
+    lines.append(current)
+    return None if any(width(l) > limit_px for l in lines) else lines
+
+
+def _fit_boxes_into_panels(fig, panels):
+    """PHASE_13_118_DF S3b-3 (Architect decisions a-c, 2026-12-12; review
+    conditions R-3/C-2/C-3 of the 13.118 proposal reviews): after the final
+    layout, keep every fit box of a faceted Figure inside its panel.
+
+    For each box that is wider than the room right of (or left of) its
+    anchor, or taller than ``fit.box_max_height_fraction`` of its panel:
+    break its long lines between whole tokens, then lower the font in 1 pt
+    steps down to ``text_fit.min_fontsize`` (re-breaking at each size).  If
+    it still does not fit: ``fit.box_overflow='note'`` (default) shows one
+    line '<n> fits: see summary_fit' instead, 'keep' restores the box; both
+    name the panels in one warning.  The full text stays on the text
+    object (``_dfdraw_full_text``); the numbers are in stats['fit']."""
+    import warnings
+    from .style import get_style_value
+    mode = get_style_value('fit.box_overflow', 'note')
+    if mode == 'off' or not panels:
+        return
+    share = float(get_style_value('fit.box_max_height_fraction', 0.5))
+    policy = _tf.text_fit_policy()
+    min_size = policy['min_fontsize'] if 'shrink' in policy['strategy'] else None
+    renderer = fig.canvas.get_renderer()
+    problems = []
+    for k, ax in enumerate(panels):
+        boxes = [t for t in ax.texts if getattr(t, '_dfdraw_fit_textbox', False)
+                 and t.get_visible() and t.get_text()]
+        if not boxes:
+            continue
+        frame = ax.get_window_extent(renderer)
+        for box in boxes:
+            def extent(box=box):
+                box.update_bbox_position_size(renderer)
+                patch = box.get_bbox_patch()
+                return (patch.get_window_extent(renderer) if patch is not None
+                        else box.get_window_extent(renderer))
+
+            # The PHASE_13_103 vector aggregate keeps all its branch labels
+            # (its own contract): for it the limit is the whole panel.
+            box_share = (1.0 if getattr(box, '_dfdraw_fit_box_aggregate', False)
+                         else share)
+
+            def fits(box=box, box_share=box_share):
+                # Inside the panel left to right, and not taller than the
+                # share of the panel.  The anchor of 'fit.position' puts the
+                # box a few pixels over the panel's top edge by design, and
+                # its padding a few pixels over the anchor edge (3 % of the
+                # panel width).
+                e = extent()
+                edge = max(1.0, 0.03 * frame.width)
+                return (e.x0 >= frame.x0 - edge and e.x1 <= frame.x1 + edge
+                        and e.height <= box_share * frame.height + 1)
+            if fits():
+                continue
+            full, size0 = box.get_text(), box.get_fontsize()
+            e = extent()
+            pad = (e.width - box.get_window_extent(renderer).width) / 2.0
+            if box.get_horizontalalignment() == 'right':
+                room = e.x1 - frame.x0 - 2 * pad - 2
+            else:
+                room = frame.x1 - e.x0 - 2 * pad - 2
+            sizes = [size0]
+            if min_size is not None:
+                size = size0
+                while size - 1.0 >= min_size - 1e-9:
+                    size -= 1.0
+                    sizes.append(size)
+            done = False
+            for size in sizes:
+                box.set_fontsize(size)
+                font = box.get_fontproperties()
+                out = []
+                for line in full.split('\n'):
+                    wrapped = _wrap_between_tokens(line, font, renderer, room)
+                    if wrapped is None:
+                        out = None
+                        break
+                    out.extend(wrapped)
+                if out is None:
+                    continue
+                _tf.set_fitted_text(box, '\n'.join(out))
+                if fits():
+                    done = True
+                    break
+            if done:
+                continue
+            _tf.set_fitted_text(box, full)
+            box.set_fontsize(size0)
+            n = getattr(box, '_dfdraw_fit_count', None) or len(full.split('\n'))
+            title = ax.get_title() or f'panel {k + 1}'
+            if mode == 'note':
+                # The note itself must fit too: the long form, then the
+                # short form, each at the box's size and at the smallest.
+                fits_word = f"{n} fit{'s' if n != 1 else ''}"
+                for note in (f"{fits_word}: see summary_fit", fits_word):
+                    _tf.set_fitted_text(box, note)
+                    for size in (sizes[0], sizes[-1]):
+                        box.set_fontsize(size)
+                        if fits():
+                            break
+                    if fits():
+                        break
+                box._dfdraw_fit_box_note = True
+            problems.append(title)
+    if problems:
+        action = ('replaced by a one-line note' if mode == 'note'
+                  else 'left as they are')
+        warnings.warn(
+            f"dfdraw: {len(problems)} fit box(es) do not fit their panel and "
+            f"were {action}: {', '.join(problems)}. The fit numbers are in "
+            f"stats['fit']; show them with summary_fit='figure' or 'table', "
+            f"fewer fields (fit_textbox_kwargs={{'show_fields': [...]}}), or "
+            f"a larger Figure. Style key fit.box_overflow: 'note' | 'keep' | "
+            f"'off'.", UserWarning, stacklevel=3)
+
+
 def _finish_facet_text_fit(fig, panels, *, drawn=False):
     """PHASE_13_114_DF: after the one layout pass and the positioner, measure
     every text in both directions.  A text that still collides is only
@@ -8103,6 +8246,9 @@ class DFDraw:
         _finish_facet_text_fit(fig, [ax for ax in axes_flat[:n_groups]
                                      if ax.get_visible()],
                                drawn=_positioned_114)
+        # PHASE_13_118_DF S3b-3: fit boxes inside their panels.
+        _fit_boxes_into_panels(fig, [ax for ax in axes_flat[:n_groups]
+                                     if ax.get_visible()])
 
         # ---- Combined stats ------------------------------------------------
         # BUG-B: a vector-aware faceted render produces list[stats] in each
@@ -8971,6 +9117,8 @@ class DFDraw:
         # PHASE_13_114_DF B114-02: the final fit check on every 2-D Figure.
         _finish_facet_text_fit(fig, [ax for ax in axes.flat if ax.get_visible()],
                                drawn=_positioned_114)
+        # PHASE_13_118_DF S3b-3: fit boxes inside their panels.
+        _fit_boxes_into_panels(fig, [ax for ax in axes.flat if ax.get_visible()])
 
         if any(isinstance(k, tuple) for k in stats_grid):
             aggregated_fits = {}

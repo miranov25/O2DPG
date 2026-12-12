@@ -2345,4 +2345,16 @@ TEST_LAYERS = {
     'test_phase_13_118_s3b2_summary_figure_layout.py::test_RED_G07_ncols_option': 'visual_primitive',
     'test_phase_13_118_s3b2_summary_figure_layout.py::test_CTL_G08_returned_rows_unchanged': 'invariance',
     'test_phase_13_118_s3b2_summary_figure_layout.py::test_CTL_G09_overlay_mode_single_axes': 'visual_primitive',
+    # PHASE_13_118_DF S3b-3: fit boxes inside their panels
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B01_crowded_figure_every_box_inside_or_a_note': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B02_box_broken_between_whole_tokens_when_that_suffices': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B03_boxes_that_fit_are_unchanged': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B04_keep_mode_leaves_the_box_and_warns': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B05_off_mode_no_change_no_warning': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[overflow-unknown]': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[height-zero]': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B06_bad_style_values_refused[height-above-one]': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B07_fit_numbers_unchanged': 'invariance',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_CTL_B08_unfaceted_plot_not_touched': 'visual_primitive',
+    'test_phase_13_118_s3b3_fit_boxes_in_panels.py::test_RED_B09_faceted_overlay_boxes_inside': 'visual_primitive',
 }
