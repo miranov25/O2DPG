@@ -2009,6 +2009,28 @@ adf.draw("dyp_I0:row", group_by="sec", color="red")
 
 ---
 
+## Phase 13.119.DF — STYLE-1a: legend entry font size as a style setting (AD-1/13.119.DF)
+
+**Phase trigger:** PHASE_13_119 Common STYLE Audit v0.7 (STYLE-1a: narrowly defined entry-font roles at unchanged effective values) and the Common Presentation Policy and Style v0.3 (with its ratification ledger), with the Architect's selection CP-D08 = A (STYLE-1a exposes exact font sizes only; automatic legend fitting is a later, separately approved step). Proposal `PHASE_13_119_DF_STYLE1a_Proposal_v0_6`.
+
+**History:** proposals v0.1 to v0.4 also carried a second decision, AD-2/13.119.DF (automatic legend fitting and titles for the pictures); it was never ratified or committed, and was withdrawn with v0.5 after the Architect chose CP-D08 = A, so this phase records only AD-1/13.119.DF. Review of v0.5 (GPT44, consolidated): design approved, one bounded correction (v0.6: supported minimum of 1 point, a safe refusal message, corrected wording on geometry).
+
+---
+
+## AD-1/13.119.DF — Two legend entry font sizes are exact style settings
+
+**Phase:** 13.119.DF | **Date:** 2026-12-16 | **Original notation:** STYLE-1a roles A and B; decisions D-S1a-2 (which legends are covered; the excluded ones are listed under "Not covered"), D-S1a-3 (an explicit `legend={'fontsize': ...}` keeps its old meaning); CP-D08 = A
+
+**Decision:** `legend.facet_figure_fontsize` (default 9 points) is the entry font size of the shared Figure legend dfdraw composes for a faceted plot: the facet legend composer, the two-facet group/vector, statistics and colour legends, and the 1-facet group/statistics legend. `summary_fit.figure.legend_fontsize` (default 8 points) is the entry font size of the two legends of the summary-fit parameter Figure: the Axes legend of parameter names in overlay mode (site B1) and the Figure legend of group names in subplots mode (site B2). The defaults are the values these legends always had; the presets do not set them. Both sizes are **exact**: STYLE-1a adds no new shrinking, re-columning, room reservation or moving of the legend (CP-D08 = A). The layout mechanisms that already existed are preserved and keep reacting to the size they are given, so the geometry can change with the size (for example the facet composer reduces its columns when the legend gets wider, and the shared-legend placement lowers the panels by the measured legend height); what is kept is the mechanism, not the geometry. A large size can therefore make a legend stick out of the Figure, cover a title, or lose entries that fall outside the Figure edge (accepted limitation, no warning); automatic legend fitting is a later step under the Common Presentation Policy (CP-D05). An explicit `legend={'fontsize': ...}` keeps its old meaning: honoured by the composer (a falsy value falls back to the setting), ignored by the two-facet legends as before (known defect). A value must be a finite real number of points, at least 1 (Matplotlib draws any smaller size at 1 point, so a smaller value would be stored but not drawn); not a bool, not a `Decimal` or complex number, not outside the float range; a Python or NumPy integer is stored as a Python int, any other real as a Python float, so the style can always be saved as JSON; the caller's dict is not changed; a bad value is refused before anything changes, with a short message that names the key, the type and the reason but never prints the value. `set_style(dict)` and `load_style` patch the active style; a style file without the keys keeps the active values; a file saved with the keys is refused by an older dfdraw (`Unknown style keys`). Not covered: legend titles, the per-cell 7-point legend, the reference-curve legend, the vector "Variable" legend, the generic shared legend (follows `legend.fontsize`), fit-box text (STYLE-2).
+
+**Ratification:** Architect, 2026-12-16. The STYLE-1a CRR v0.6 is accepted (six of six reviewers approved the implementation). The supported minimum of 1 point is accepted. The large-size limitation is kept, without a warning, until the legend-fitting step, following the reviewers' consensus. Production-script check: the scans of `makeSmoothMapsWithTPC.py` and `dEdxCalibAI.py` are accepted for STYLE-1a for now; real production scripts are checked again in the layout stage. ADF and RI owner acceptance (ADF: the identities of the known test failures, the lazy-branch evidence and the gallery; RI: the matched seven-family receipt) is scheduled for one synchronisation after STYLE-2; until then no ADF or RI acceptance of STYLE-1a is claimed. STYLE-1b work started before this commit: a scheduling exception, not a waiver of either stage's acceptance. The capability matrix is committed at the end of the phase.
+
+**Source:** `style.py` (`DEFAULT_STYLE`, `_normalise_legend_font_sizes`, `set_style`), `drawer.py` (`_scope_figure_legend`, `_compose_facet_semantic_legend`, `_dispatch_2d_facet`), `plots/_summary_fit.py` (`_render_params_figure`, `_place_shared_legend`); tests `test_phase_13_119_style1a_legend_fontsize.py`
+
+**Cross-references:** Common Presentation Policy and Style v0.3 and its ratification ledger (CP-R02, CP-R03, CP-D05, CP-D08); PHASE_13_114 AD-6 (legends excluded from text fitting)
+
+---
+
 ## Phase 13.112.DF — Legend, label and placement clean-up (AD-1/13.112.DF to AD-9/13.112.DF)
 
 **Phase trigger:** presentation defects found after PHASE_13_111: a group legend without the variable name, interval names without their closure, a shared legend over intervals computed per facet cell, legends placed over the X title or over the fit box, an empty band above the shared legend, a fit line invisible on filled bars, and repeated in-panel level labels. Proposal `PHASE_13_112_DF_LegendLabelCleanup_Proposal_v0_2_Fable5_1_5_20261119.md` (MD5 `91d1e481b85e306bc676782895662c08`); consolidated review GPG35, 2026-11-19, approved with comments (6 of 6); decision addendum `PHASE_13_112_DF_S0_Decision_and_Acceptance_Addendum_Fable5_1_5coder_20261119.md` (decisions D-1 to D-6). Stage reviews: S2 (GPG35, REVISE), S3 + S2b (GPG35, REVISE); corrections in S4-A. Decision material for the three 2026-11-20 decisions: `PHASE_13_112_DF_Architect_Decisions_Material_S4A_20261120.md`.
@@ -2560,7 +2582,8 @@ S2d was committed by Architect decision as `6a150638`. This decision fixes the c
 
 ---
 
-*dfdraw ARCHITECT_DECISIONS.md v1.3.0 — 2026-11-10*
+*dfdraw ARCHITECT_DECISIONS.md v1.4.0 — 2026-12-15*
+*v1.4.0 — 2026-12-16 (PHASE_13_119_DF STYLE-1a: AD-1/13.119.DF, ratified 2026-12-16)*
 *v1.3.0 — 2026-11-10/11 (PHASE_13_107_DF: AD-1/13.107.DF to AD-7/13.107.DF)*
 *v1.2.1 — 2026-11-10 (PHASE_13_108_DF: AD-5/13.108.DF, numeric bins never merged by their names)*
 *v1.2.0 — 2026-11-10 (PHASE_13_108_DF: AD-1/13.108.DF to AD-4/13.108.DF, Architect decision D108-A–D)*

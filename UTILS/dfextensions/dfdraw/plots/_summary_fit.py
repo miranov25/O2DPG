@@ -923,7 +923,8 @@ def _render_params_figure(
             _plot_param_overlay(ax, rows, p, group_by_col, facet_by_cols,
                                 annotate, value_format, style, axis)
         _set_x_axis(ax, axis)
-        ax.legend(loc='best', fontsize=8)
+        # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+        ax.legend(loc='best', fontsize=_style_get(style, 'summary_fit.figure.legend_fontsize', 8))
         _apply_title(fig, rows, title, title_overflow, expr_for_auto_title, style)
         fig.tight_layout()
         return fig
@@ -945,11 +946,11 @@ def _render_params_figure(
         axes.flat[idx].set_visible(False)
 
     _apply_title(fig, rows, title, title_overflow, expr_for_auto_title, style)
-    _place_shared_legend(fig, axes, axis, legend_title)
+    _place_shared_legend(fig, axes, axis, legend_title, style=style)
     return fig
 
 
-def _place_shared_legend(fig, axes, axis, legend_title):
+def _place_shared_legend(fig, axes, axis, legend_title, style=None):
     """One legend for all panels, above them and below the title; the
     panels get the rest of the Figure (measured after drawing)."""
     from matplotlib.lines import Line2D
@@ -963,7 +964,9 @@ def _place_shared_legend(fig, axes, axis, legend_title):
     labels = [axis['names'][g] + ('' if g in axis['groups'] else ' (no fit)')
               for g in groups_shown]
     legend = fig.legend(handles, labels, loc='upper center',
-                        ncol=min(len(labels), 6), fontsize=8,
+                        ncol=min(len(labels), 6),
+                        # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+                        fontsize=_style_get(style, 'summary_fit.figure.legend_fontsize', 8),
                         title=legend_title, title_fontsize=8,
                         frameon=True)
     fig.canvas.draw()

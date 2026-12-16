@@ -10,6 +10,10 @@ Supports:
 
 import json
 import copy
+import math
+import numbers
+
+import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 from typing import Dict, Any, Optional, Union
@@ -181,6 +185,15 @@ DEFAULT_STYLE: Dict[str, Any] = {
     # automatic Figure legend and the Figure title above it, in points
     # (6 points = 2.1 mm); the layout keeps at most this gap.
     "legend.figure_title_gap_pt": 6.0,
+    # PHASE_13_119_DF STYLE-1a (AD-1/13.119.DF): entry font size, in points,
+    # of the shared Figure legend that dfdraw composes for a faceted plot
+    # (the facet legend composer, the two-facet group/vector, statistics and
+    # colour legends, the 1-facet group/statistics legend).  The size is
+    # exact: no new automatic fitting (Common Presentation Policy v0.3,
+    # CP-D08 = A); the existing layout mechanisms still react to the size.
+    # At least 1 point.  An explicit legend={'fontsize': ...} keeps its old
+    # meaning.  Default 9 = the value these legends always had.
+    "legend.facet_figure_fontsize": 9,
     
     # Group-by
     "groupby.mode": "overlay",
@@ -347,6 +360,11 @@ DEFAULT_STYLE: Dict[str, Any] = {
     "summary_fit.figure.errorbar_capsize": 2.5,
     "summary_fit.figure.annotate_fontsize": 8,
     "summary_fit.figure.annotate_offset": (5, 5),
+    # PHASE_13_119_DF STYLE-1a (AD-1/13.119.DF): entry font size, in points,
+    # of the summary-fit parameter Figure legend (group names in subplots
+    # mode, parameter names in overlay mode); exact, no new automatic
+    # fitting; at least 1 point.  Default 8 = the value it always had.
+    "summary_fit.figure.legend_fontsize": 8,
 }
 
 # =============================================================================
@@ -470,11 +488,72 @@ def set_style(style: Union[str, Dict[str, Any], None] = None) -> None:
                 raise ValueError(
                     f"style key 'fit.box_max_height_fraction': {_v!r} is not "
                     f"valid; give a number in (0, 1]")
+        style = _normalise_legend_font_sizes(style)
         _current_style.update(style)
         _apply_to_matplotlib()
         return
     
     raise TypeError(f"style must be str, dict, or None, got {type(style)}")
+
+
+_LEGEND_FONT_SIZE_KEYS = ('legend.facet_figure_fontsize',
+                          'summary_fit.figure.legend_fontsize')
+
+
+_LEGEND_FONT_SIZE_MINIMUM = 1
+
+
+def _legend_font_size_problem(value):
+    """Return ``(number, None)`` for a supported legend font size, else
+    ``(None, reason)``.  Never builds the text form of the value (review v0.5
+    C02: ``repr`` of an integer with more than 4300 digits raises)."""
+    if isinstance(value, (bool, np.bool_)):
+        return None, 'a boolean is not a size'
+    if not isinstance(value, numbers.Real):
+        return None, ('not a real number; give an int, a float, a '
+                      'fractions.Fraction or a NumPy number')
+    try:
+        as_float = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None, 'outside the range of a floating-point number'
+    if not math.isfinite(as_float):
+        return None, 'not finite'
+    if as_float < _LEGEND_FONT_SIZE_MINIMUM:
+        return None, (f'below the supported minimum of '
+                      f'{_LEGEND_FONT_SIZE_MINIMUM} pt (Matplotlib draws smaller '
+                      f'sizes at 1 pt)')
+    return (int(value) if isinstance(value, numbers.Integral) else as_float), None
+
+
+def _normalise_legend_font_sizes(style):
+    """PHASE_13_119_DF STYLE-1a (Common Presentation Policy v0.3, CP-R03):
+    check the two legend font sizes before anything changes and return the
+    patch with plain Python numbers.
+
+    A size is a finite real number of points, at least 1 (review v0.5 C01:
+    Matplotlib draws any smaller size at 1 pt, so a smaller value would be
+    stored but not drawn).  A Python or NumPy integer is stored as a Python
+    ``int``; any other real (NumPy float, ``fractions.Fraction``) as a Python
+    ``float``, so ``save_style`` can always write it (review finding G4-C01).
+    Refused by name: a bool, a value that is not a real number (also
+    ``decimal.Decimal`` and ``complex``), NaN, infinity, a value outside the
+    float range and a value below 1.  The message names the key, the type and
+    the reason, never the value itself (review v0.5 C02).  The caller's dict
+    is never changed; a refused value changes nothing.
+    """
+    normalised = {}
+    for key in _LEGEND_FONT_SIZE_KEYS:
+        if key not in style:
+            continue
+        value = style[key]
+        number, reason = _legend_font_size_problem(value)
+        if reason is not None:
+            raise ValueError(
+                f"style key '{key}': refused a value of type "
+                f"{type(value).__name__}: {reason}; give a finite number of "
+                f"points >= {_LEGEND_FONT_SIZE_MINIMUM}")
+        normalised[key] = number
+    return {**style, **normalised} if normalised else style
 
 
 def save_style(path: Union[str, Path]) -> None:

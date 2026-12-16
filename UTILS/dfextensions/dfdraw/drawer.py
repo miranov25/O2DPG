@@ -157,7 +157,8 @@ def _scope_figure_legend(fig, axes, identities, *, explicit_color=None,
         fig.legend(handles, labels, loc='upper center',
                    bbox_to_anchor=(.5, .86 if with_title else .96),
                    ncol=min(len(handles), 8),
-                   fontsize=9, frameon=False,
+                   # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+                   fontsize=get_style_value('legend.facet_figure_fontsize', 9), frameon=False,
                    title=title if identities else None)
 
 
@@ -1161,7 +1162,8 @@ def _compose_facet_semantic_legend(fig, axes, *, expressions=(),
         'loc': user_loc or 'upper center',
         'ncol': legend_spec.get('ncol') or min(len(chosen), 8),
         'frameon': legend_spec.get('frameon', False),
-        'fontsize': legend_spec.get('fontsize') or 9,
+        # PHASE_13_119_DF STYLE-1a: an explicit size wins; else the style.
+        'fontsize': legend_spec.get('fontsize') or get_style_value('legend.facet_figure_fontsize', 9),
         'title': title,
     }
     anchor = legend_spec.get('bbox_to_anchor')
@@ -9001,7 +9003,8 @@ class DFDraw:
                 _legend_handles, _legend_names,
                 loc='upper center', bbox_to_anchor=(0.5, 0.95),
                 ncol=min(len(_legend_handles), 8),
-                fontsize=9, frameon=False,
+                # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+                fontsize=get_style_value('legend.facet_figure_fontsize', 9), frameon=False,
             )
             if _nd98_group_display_name is not None and nd94_groups:
                 # PHASE_13_98 AT-P2: give the Figure-global color legend
@@ -9028,7 +9031,9 @@ class DFDraw:
             legend_artist = fig.legend(
                 _statistic_legend_proxies(_stat_names), list(_stat_names),
                 loc='upper center', bbox_to_anchor=(0.5, .95),
-                ncol=min(len(_stat_names), 8), fontsize=9, frameon=False)
+                ncol=min(len(_stat_names), 8),
+                # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+                fontsize=get_style_value('legend.facet_figure_fontsize', 9), frameon=False)
         if color_plan is not None and color_plan['mode'] == 'legend':
             from matplotlib.lines import Line2D
             proxies = [
@@ -9043,7 +9048,9 @@ class DFDraw:
                 proxies,
                 [f"{color_plan['title']}={v:g}" for v in color_plan['values']],
                 loc='upper center', bbox_to_anchor=(0.5, 0.95),
-                ncol=min(len(proxies), 8), fontsize=9,
+                ncol=min(len(proxies), 8),
+                # PHASE_13_119_DF STYLE-1a: entry size from the style (exact).
+                fontsize=get_style_value('legend.facet_figure_fontsize', 9),
                 frameon=False,
             )
 
